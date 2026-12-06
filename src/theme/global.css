@@ -118,6 +118,35 @@ textarea {
   }
 }
 
+/* Dashboard "لم يدفعوا هذا الشهر" row (Home.tsx): badge/name/amounts/pill/pay
+   columns above 800px; below 800px the amounts block drops to its own full
+   row while badge/name/pill/pay stay on the first row. View sets
+   `display: flex` inline (rn/components.tsx), so Home.tsx sets
+   `display: 'grid'` inline on the row and this class only supplies the
+   grid-template-columns/areas, same split as .kpi-grid above. */
+.unpaid-row-grid {
+  grid-template-columns: 40px minmax(0, 1fr) auto auto auto;
+  grid-template-areas: 'badge name amounts pill pay';
+  column-gap: 12px;
+}
+.unpaid-row-grid .ur-badge { grid-area: badge; }
+.unpaid-row-grid .ur-name { grid-area: name; }
+.unpaid-row-grid .ur-amounts { grid-area: amounts; }
+.unpaid-row-grid .ur-pill { grid-area: pill; }
+.unpaid-row-grid .ur-pay { grid-area: pay; }
+@media (max-width: 799px) {
+  .unpaid-row-grid {
+    grid-template-columns: 40px minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      'badge name pill pay'
+      'amounts amounts amounts amounts';
+    row-gap: 8px;
+  }
+  .unpaid-row-grid .ur-amounts {
+    align-items: flex-end;
+  }
+}
+
 /* TopBar action buttons: icon+label above 1280px, icon-only 1100-1279px,
    collapsed into a single menu button below 1100px (see TopBar.tsx) */
 .topbar-action-label {

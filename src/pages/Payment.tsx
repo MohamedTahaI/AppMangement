@@ -117,7 +117,8 @@ export default function PaymentScreen() {
   const todayMonth = localToday().slice(0, 7);
   const [months, setMonths] = useState<ApartmentMonthPreview[]>([]);
   const [selectedMonths, setSelectedMonths] = useState<string[]>([initialMonth]);
-  const [amount, setAmount] = useState('');
+  const initialAmount = Number(searchParams.get('amount'));
+  const [amount, setAmount] = useState(Number.isFinite(initialAmount) && initialAmount > 0 ? String(initialAmount) : '');
   const [paidDate, setPaidDate] = useState(localToday());
   const [note, setNote] = useState('');
   const [history, setHistory] = useState<ApartmentPayment[]>([]);

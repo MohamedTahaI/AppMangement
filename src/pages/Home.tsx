@@ -32,6 +32,7 @@ import { getDatabase } from '@/db/schema';
 import { getSetting, setSetting } from '@/db/settings';
 import { listApartments } from '@/db/apartments';
 import { listFeeRates } from '@/db/fees';
+import { formatMoney } from '@/utils/format';
 import { routes } from '@/router/routes';
 import { theme } from '@/theme';
 
@@ -98,7 +99,18 @@ export default function HomeScreen() {
     pendingCount: 0,
   });
   const [toastVisible, setToastVisible] = useState(false);
+  const [isSmallScreen, setIsSmallScreen] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 800,
+  );
   const restoreNotice = restoredParam && restoredParam !== dismissedRestoreNotice;
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 799px)');
+    const update = () => setIsSmallScreen(mediaQuery.matches);
+    update();
+    mediaQuery.addEventListener('change', update);
+    return () => mediaQuery.removeEventListener('change', update);
+  }, []);
 
   const load = useCallback(async (showSkeleton = true) => {
     if (showSkeleton) setLoading(true);
@@ -118,10 +130,20 @@ export default function HomeScreen() {
       setBannerCooldown(
         dismissedAt ? Date.now() - Date.parse(dismissedAt) < 24 * 60 * 60 * 1000 : false,
       );
-      const activities = await db.getAllAsync<Activity>(
-        `SELECT id, type, date, title, note, amount FROM (
+      const rawActivities = await db.getAllAsync<{
+        id: number;
+        type: ActivityType;
+        date: string;
+        apartmentNumber: string | null;
+        chargeType: 'monthly' | 'special' | null;
+        month: string | null;
+        label: string | null;
+        note: string;
+        amount: number;
+      }>(
+        `SELECT id, type, date, apartmentNumber, chargeType, month, label, note, amount FROM (
           SELECT p.id, 'payment' AS type, p.paid_date AS date,
-            'شقة ' || a.number || ' — ' || CASE WHEN c.type = 'monthly' THEN c.month ELSE s.title END AS title,
+            a.number AS apartmentNumber, c.type AS chargeType, c.month AS month, s.title AS label,
             p.note AS note, p.amount AS amount
           FROM payments p JOIN charges c ON c.id = p.charge_id
           JOIN apartments a ON a.id = c.apartment_id
@@ -129,17 +151,25 @@ export default function HomeScreen() {
           WHERE p.deleted = 0
           UNION ALL
           SELECT e.id, 'expense' AS type, e.expense_date AS date,
-            ec.name AS title, e.note AS note, -e.amount AS amount
+            NULL AS apartmentNumber, NULL AS chargeType, NULL AS month, ec.name AS label,
+            e.note AS note, -e.amount AS amount
           FROM expenses e JOIN expense_categories ec ON ec.id = e.category_id
           WHERE e.deleted = 0
           UNION ALL
           SELECT id, 'adjustment' AS type, adjustment_date AS date,
-            CASE WHEN type = 'increase' THEN 'زيادة' ELSE 'نقص' END AS title,
+            NULL AS apartmentNumber, NULL AS chargeType, NULL AS month,
+            CASE WHEN type = 'increase' THEN 'زيادة' ELSE 'نقص' END AS label,
             reason AS note,
             CASE WHEN type = 'decrease' THEN -amount ELSE amount END AS amount
           FROM adjustments WHERE status = 'active'
         ) ORDER BY date DESC, id DESC LIMIT 5`,
       );
+      const activities: Activity[] = rawActivities.map((row) => {
+        const title = row.type === 'payment'
+          ? `شقة ${row.apartmentNumber} — ${row.chargeType === 'monthly' && row.month ? getMonthLabel(row.month) : (row.label ?? '')}`
+          : (row.label ?? '');
+        return { id: row.id, type: row.type, date: row.date, title, note: row.note, amount: row.amount };
+      });
       const [expenseCount, paymentCount] = await Promise.all([
         db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM expenses WHERE deleted = 0'),
         db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM payments WHERE deleted = 0'),
@@ -202,6 +232,9 @@ export default function HomeScreen() {
     }
   }, [load]);
 
+  const sortedUnpaid = [...data.unpaid].sort(
+    (a, b) => Number(a.apartmentNumber) - Number(b.apartmentNumber),
+  );
   const paidCount = data.rows.filter((row) => row.summary.status === 'paid').length;
   const progress = data.apartmentCount ? (paidCount / data.apartmentCount) * 100 : 0;
   const quickActions = [
@@ -419,49 +452,63 @@ export default function HomeScreen() {
           <StaggeredEntrance index={5}>
           <View style={styles.homeSection}>
           <SectionHeader
-            title={`لم يدفعوا هذا الشهر (${data.unpaid.length})`}
+            title={`لم يدفعوا هذا الشهر (${sortedUnpaid.length})`}
             action={<Pressable onPress={() => navigate(`${routes.overdue}?month=${encodeURIComponent(month)}`)}><AppText style={styles.link}>عرض الكل</AppText></Pressable>}
           />
-          {data.unpaid.length === 0 ? <EmptyState message={`كل الشقق سددت اشتراك ${getMonthLabel(month)}.`} /> : null}
-          {data.unpaid.slice(0, 3).map((row) => (
-            // A plain clickable View here, not a nested Pressable: the "دفع" button
-            // below is a real <button> (see rn/components.tsx), and a <button> inside
-            // another <button> is invalid HTML (React's validateDOMNesting warning)
-            // and behaves unreliably for click/keyboard handling in some browsers.
-            <View
-              key={row.chargeId}
-              role="button"
-              tabIndex={0}
-              onClick={() => navigate(routes.apartmentAccount(row.apartmentId))}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  navigate(routes.apartmentAccount(row.apartmentId));
-                }
-              }}
-              style={styles.unpaidRowWrapper}>
-              <Card style={styles.unpaidRow}>
-                <View style={styles.unpaidInfo}>
-                  <View style={styles.apartmentAvatar}>
-                    <AppText style={styles.apartmentAvatarText}>{row.apartmentNumber}</AppText>
+          <Card variant="surface" style={styles.unpaidCard}>
+            {sortedUnpaid.length === 0 ? (
+              <View style={styles.unpaidEmptyRow}>
+                <MaterialIcons name="check-circle" size={theme.sizes.icon} color={theme.colors.success} />
+                <AppText style={styles.unpaidEmptyText}>كل الشقق دفعت هذا الشهر</AppText>
+              </View>
+            ) : (
+              sortedUnpaid.slice(0, 3).map((row, index) => (
+                <View
+                  key={row.chargeId}
+                  className="unpaid-row-grid"
+                  style={[styles.unpaidRowGrid, index > 0 && styles.unpaidRowDivider]}>
+                  <View className="ur-badge" style={styles.urBadge}>
+                    <AppText style={styles.urBadgeText}>{row.apartmentNumber}</AppText>
                   </View>
-                  <AppText style={styles.description}>{row.ownerName || 'اسم المالك غير مسجل'}</AppText>
-                  <AppText style={styles.description}>متبقي {row.remaining.toLocaleString('en-US')} ج</AppText>
+                  <Pressable
+                    className="ur-name"
+                    accessibilityRole="button"
+                    onPress={() => navigate(routes.apartmentAccount(row.apartmentId))}
+                    style={styles.urName}>
+                    <AppText numberOfLines={1} style={styles.urNameNumber}>شقة {row.apartmentNumber}</AppText>
+                    <AppText numberOfLines={1} style={styles.urNameOwner}>{row.ownerName || 'اسم المالك غير مسجل'}</AppText>
+                  </Pressable>
+                  <View className="ur-amounts" style={styles.urAmounts}>
+                    <View style={styles.urAmountLine}>
+                      <AppText style={styles.urAmountLabel}>الاستحقاق</AppText>
+                      <AppText style={styles.urAmountValue}>{formatMoney(row.due)}</AppText>
+                    </View>
+                    <View style={styles.urAmountLine}>
+                      <AppText style={styles.urAmountLabel}>المدفوع</AppText>
+                      <AppText style={styles.urAmountValue}>{formatMoney(row.paid)}</AppText>
+                    </View>
+                    <View style={styles.urAmountLine}>
+                      <AppText style={styles.urAmountLabel}>المتبقي</AppText>
+                      <AppText style={styles.urAmountValue}>{formatMoney(row.remaining)}</AppText>
+                    </View>
+                  </View>
+                  <View className="ur-pill" style={styles.urPill}>
+                    <StatusChip status={row.status} style={styles.urPillInner} />
+                  </View>
+                  <View className="ur-pay" style={styles.urPay}>
+                    <BigButton
+                      title="دفع"
+                      variant={isSmallScreen ? 'secondary' : 'primary'}
+                      onPress={() => navigate(
+                        `${routes.payment}?apartmentId=${row.apartmentId}&month=${encodeURIComponent(month)}&amount=${row.remaining}`,
+                      )}
+                      style={styles.urPayButton}
+                    />
+                  </View>
                 </View>
-                <MoneyText amount={row.remaining} size={theme.typography.body} />
-                <StatusChip status={row.status} />
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={(event) => {
-                    event.stopPropagation();
-                    navigate(`${routes.payment}?apartmentId=${row.apartmentId}&month=${encodeURIComponent(month)}`);
-                  }}
-                  style={styles.payButton}>
-                  <AppText style={styles.payText}>دفع</AppText>
-                </Pressable>
-              </Card>
-            </View>
-          ))}
+              ))
+            )}
+          </Card>
           </View>
           </StaggeredEntrance>
           <StaggeredEntrance index={6}>
@@ -615,14 +662,40 @@ const styles = StyleSheet.create({
   },
   specialCard: { flexShrink: 0, width: theme.sizes.specialCardWidth, minHeight: theme.sizes.collectionCard, justifyContent: 'center', gap: theme.spacingScale.xs },
   specialTitle: { color: theme.colors.text, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'auto' },
-  unpaidRowWrapper: { cursor: 'pointer' },
-  unpaidRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacingScale.xs, borderRadius: theme.radii.md },
-  unpaidInfo: { flex: 1, alignItems: 'flex-end', gap: theme.spacingScale.xs },
-  apartmentAvatar: { minWidth: theme.sizes.avatar, height: theme.sizes.avatar, paddingHorizontal: theme.spacingScale.xs, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radii.pill, backgroundColor: theme.colors.unpaidBackground },
-  apartmentAvatarText: { color: theme.colors.danger, fontSize: theme.typography.small, fontFamily: theme.typography.bold },
-  itemTitle: { color: theme.colors.text, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'auto' },
-  payButton: { minHeight: theme.sizes.touch, minWidth: theme.sizes.minActionWidth, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radii.sm, backgroundColor: theme.colors.primary },
-  payText: { color: theme.colors.onPrimary, fontSize: theme.typography.small, fontFamily: theme.typography.bold },
+  unpaidCard: { padding: 0, gap: 0, overflow: 'hidden' },
+  unpaidEmptyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.spacingScale.xs,
+    padding: 16,
+  },
+  unpaidEmptyText: { color: theme.colors.success, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'center' },
+  unpaidRowGrid: {
+    // View sets display:flex inline by default (rn/components.tsx); the
+    // actual grid-template-columns/areas (base + <800px stacked layout)
+    // live in global.css's .unpaid-row-grid rule, same pattern as .kpi-grid.
+    display: 'grid',
+    minWidth: 0,
+    minHeight: 64,
+    alignItems: 'center',
+    padding: 12,
+    paddingHorizontal: 16,
+  },
+  unpaidRowDivider: { borderTopWidth: theme.borderWidths.hairline, borderTopColor: theme.colors.border },
+  urBadge: { width: 40, height: 40, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radii.pill, backgroundColor: theme.colors.unpaidBackground },
+  urBadgeText: { color: theme.colors.danger, fontSize: theme.typography.small, fontFamily: theme.typography.bold },
+  urName: { flex: '1 1 auto', minWidth: 0, alignItems: 'flex-end', gap: 2 },
+  urNameNumber: { width: '100%', color: theme.colors.text, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'auto' },
+  urNameOwner: { width: '100%', color: theme.colors.secondaryText, fontSize: theme.typography.small, fontFamily: theme.typography.fontFamily, textAlign: 'auto' },
+  urAmounts: { flexShrink: 0, alignItems: 'flex-end', gap: 2 },
+  urAmountLine: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
+  urAmountLabel: { color: theme.colors.secondaryText, fontSize: theme.typography.small, fontFamily: theme.typography.fontFamily, textAlign: 'auto' },
+  urAmountValue: { color: theme.colors.text, fontSize: theme.typography.small, fontFamily: theme.typography.bold, fontVariantNumeric: 'tabular-nums', textAlign: 'auto' },
+  urPill: { flexShrink: 0, height: 28, width: 80, alignItems: 'center', justifyContent: 'center' },
+  urPillInner: { height: 28, minHeight: 28, width: 80, paddingHorizontal: 4 },
+  urPay: { flexShrink: 0 },
+  urPayButton: { height: 36, minHeight: 36, minWidth: 96 },
   backup: { minHeight: theme.sizes.touch, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: theme.spacingScale.xs, backgroundColor: theme.colors.warningBackground },
   backupText: { flex: 1, color: theme.colors.warning, fontSize: theme.typography.small, fontFamily: theme.typography.bold, textAlign: 'auto' },
 });

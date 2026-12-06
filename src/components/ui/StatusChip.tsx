@@ -1,7 +1,7 @@
 import { AppText } from '@/components/ui/AppText';
 import { useEffect, useState } from 'react';
 import { MaterialIcons } from '@/components/ui/Icon';
-import { StyleSheet, View } from '@/rn';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from '@/rn';
 
 import { useMotion } from '@/hooks/useMotion';
 import type { ChargeStatus } from '@/services/billing';
@@ -33,10 +33,11 @@ const COLORS: Record<ChargeStatus, string> = {
 
 export interface StatusChipProps {
   status: ChargeStatus;
+  style?: StyleProp<ViewStyle>;
 }
 
 /** reanimated withSpring bounce-on-change replaced by a CSS transition keyed off status. */
-export function StatusChip({ status }: StatusChipProps) {
+export function StatusChip({ status, style }: StatusChipProps) {
   const motion = useMotion();
   const [bounced, setBounced] = useState(true);
 
@@ -61,6 +62,7 @@ export function StatusChip({ status }: StatusChipProps) {
           transform: bounced ? 'scale(1)' : 'scale(0.94)',
           transition: `transform ${duration}ms cubic-bezier(0.34, 1.56, 0.64, 1)`,
         },
+        style,
       ]}
     >
       <View style={styles.content}>

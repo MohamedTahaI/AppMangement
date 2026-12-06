@@ -77,17 +77,37 @@ function statusFor(due: number, paid: number): ChargeStatus {
   return paid > 0 ? 'partial' : 'unpaid';
 }
 
+/**
+ * The single lookup for "what invoice is in effect at month M": the most
+ * recent fee_rates row whose effective_from is on or before M, or null if
+ * none is. getDueForMonth, ensureChargeWithDb and ensureChargeAllowingNoDue
+ * all call this - there is no second copy of the query.
+ */
+async function getDueForMonthWithDb(
+  db: Awaited<ReturnType<typeof getDatabase>>,
+  month: string,
+): Promise<number | null> {
+  assertMonth(month);
+  const row = await db.getFirstAsync<{ amount: number }>(
+    'SELECT amount FROM fee_rates WHERE effective_from <= ? ORDER BY effective_from DESC LIMIT 1',
+    month,
+  );
+  return row ? row.amount : null;
+}
+
+export async function getDueForMonth(month: string): Promise<number | null> {
+  const db = await getDatabase();
+  return getDueForMonthWithDb(db, month);
+}
+
 async function ensureChargeWithDb(
   db: Awaited<ReturnType<typeof getDatabase>>,
   apartmentId: number,
   month: string,
 ): Promise<{ chargeId: number; created: boolean }> {
   assertMonth(month);
-  const fee = await db.getFirstAsync<{ amount: number }>(
-    'SELECT amount FROM fee_rates WHERE effective_from <= ? ORDER BY effective_from DESC LIMIT 1',
-    month,
-  );
-  if (!fee) {
+  const due = await getDueForMonthWithDb(db, month);
+  if (due === null) {
     throw new Error(`No monthly fee is configured for ${month}.`);
   }
 
@@ -96,7 +116,7 @@ async function ensureChargeWithDb(
      VALUES (?, 'monthly', ?, ?)`,
     apartmentId,
     month,
-    fee.amount,
+    due,
   );
   if (result.changes > 0) await markDirty(db);
 
@@ -109,15 +129,42 @@ async function ensureChargeWithDb(
   return { chargeId: charge.id, created: result.changes > 0 };
 }
 
-export async function getFeeForMonth(month: string): Promise<number> {
+/**
+ * Same as ensureChargeWithDb, but for the payment page's split payment:
+ * never throws for a month with no invoice in effect - it creates the
+ * charge with amount_due = 0 instead, so a payment can still be recorded
+ * (ApartmentMonthPreview then reports it as due <= 0, which the UI shows as
+ * "مسجل"/"لا توجد فاتورة سارية" rather than a normal due/paid comparison).
+ */
+async function ensureChargeAllowingNoDue(
+  db: Awaited<ReturnType<typeof getDatabase>>,
+  apartmentId: number,
+  month: string,
+): Promise<number> {
   assertMonth(month);
-  const db = await getDatabase();
-  const row = await db.getFirstAsync<{ amount: number }>(
-    'SELECT amount FROM fee_rates WHERE effective_from <= ? ORDER BY effective_from DESC LIMIT 1',
+  const due = await getDueForMonthWithDb(db, month);
+  const result = await db.runAsync(
+    `INSERT OR IGNORE INTO charges (apartment_id, type, month, amount_due)
+     VALUES (?, 'monthly', ?, ?)`,
+    apartmentId,
+    month,
+    due ?? 0,
+  );
+  if (result.changes > 0) await markDirty(db);
+
+  const charge = await db.getFirstAsync<{ id: number }>(
+    "SELECT id FROM charges WHERE apartment_id = ? AND type = 'monthly' AND month = ?",
+    apartmentId,
     month,
   );
-  if (!row) throw new Error(`No monthly fee is configured for ${month}.`);
-  return row.amount;
+  if (!charge) throw new Error(`Could not create or find charge for apartment ${apartmentId}.`);
+  return charge.id;
+}
+
+export async function getFeeForMonth(month: string): Promise<number> {
+  const due = await getDueForMonth(month);
+  if (due === null) throw new Error(`No monthly fee is configured for ${month}.`);
+  return due;
 }
 
 export async function ensureCharge(apartmentId: number, month: string): Promise<number> {
@@ -376,16 +423,70 @@ export async function recordPayment(
 }
 
 /**
- * Records a lump-sum advance payment for one apartment, split evenly across
- * the chosen future months. Unlike recordPayment (which fills each month's
- * existing due amount in order and can leave a month partially paid), this
- * sets each selected month's own due to its even share of the total, so the
- * month shows as fully "paid" even when that share is smaller than what
- * other apartments owe for the same month (e.g. a negotiated advance rate).
- * Restricted to months strictly after the current month, and only months
- * that have no payment recorded yet (their due can still be changed safely).
+ * Looks up one month's due/paid for an apartment directly, without the
+ * start_month cutoff getApartmentYearPreviews applies when a month has no
+ * charge yet - used by the payment page so it can show (and keep showing,
+ * after a payment is saved) months before that cutoff. Read-only: unlike
+ * ensureCharge, it never creates a charge row for a month with no fee due.
  */
-export async function recordAdvancePayment(
+export async function getApartmentMonthPreview(apartmentId: number, month: string): Promise<ApartmentMonthPreview> {
+  assertMonth(month);
+  const db = await getDatabase();
+  const existing = await db.getFirstAsync<{ id: number; amount_due: number; paid: number }>(
+    `SELECT c.id, c.amount_due,
+      COALESCE(SUM(CASE WHEN p.deleted = 0 THEN p.amount ELSE 0 END), 0) AS paid
+     FROM charges c LEFT JOIN payments p ON p.charge_id = c.id
+     WHERE c.apartment_id = ? AND c.type = 'monthly' AND c.month = ?
+     GROUP BY c.id`,
+    apartmentId,
+    month,
+  );
+  if (existing) {
+    return {
+      month,
+      chargeId: existing.id,
+      due: existing.amount_due,
+      paid: existing.paid,
+      remaining: Math.max(0, existing.amount_due - existing.paid),
+      status: statusFor(existing.amount_due, existing.paid),
+    };
+  }
+  const due = await getDueForMonth(month);
+  if (due !== null) {
+    return { month, chargeId: null, due, paid: 0, remaining: due, status: statusFor(due, 0) };
+  }
+  return { month, chargeId: null, due: 0, paid: 0, remaining: 0, status: 'unpaid' };
+}
+
+/**
+ * Splits `amount` into `count` equal shares rounded to cents. The last share
+ * absorbs the rounding remainder so the shares always sum to exactly
+ * `amount` (a plain amount/count division can drift by a cent either way).
+ */
+export function splitAmountEqually(amount: number, count: number): number[] {
+  const totalCents = Math.round(amount * 100);
+  const shareCents = Math.round(totalCents / count);
+  const shares: number[] = [];
+  let remainingCents = totalCents;
+  for (let index = 0; index < count; index += 1) {
+    const isLast = index === count - 1;
+    const cents = isLast ? remainingCents : shareCents;
+    remainingCents -= cents;
+    shares.push(cents / 100);
+  }
+  return shares;
+}
+
+/**
+ * Records a lump-sum payment for one apartment, split equally across the
+ * chosen months regardless of what each month is actually due - unlike
+ * recordPayment (which fills each month's own remaining due in order and
+ * rejects a total above it), this always accepts the amount as-is and lets
+ * a share land short of, exactly on, or over its month's due. Each month's
+ * own due is left untouched; ApartmentMonthPreview.due/paid already reflect
+ * the result (a surplus or a partial balance) without any extra bookkeeping.
+ */
+export async function recordSplitPayment(
   apartmentId: number,
   months: string[],
   amount: number,
@@ -399,52 +500,26 @@ export async function recordAdvancePayment(
   if (orderedMonths.length === 0) throw new Error('Select at least one month.');
   orderedMonths.forEach(assertMonth);
 
-  const thisMonth = currentMonth();
-  if (orderedMonths.some((month) => month <= thisMonth)) {
-    throw new Error('Advance payments can only cover months after the current month.');
-  }
-
   const db = await getDatabase();
   const chargeIds = new Map<string, number>();
   for (const month of orderedMonths) {
-    const result = await ensureChargeWithDb(db, apartmentId, month);
-    chargeIds.set(month, result.chargeId);
+    chargeIds.set(month, await ensureChargeAllowingNoDue(db, apartmentId, month));
   }
 
+  const shares = splitAmountEqually(amount, orderedMonths.length);
   const allocations: PaymentAllocation[] = [];
   await db.withTransactionAsync(async () => {
-    for (const month of orderedMonths) {
-      const chargeId = chargeIds.get(month);
-      if (chargeId === undefined) throw new Error(`Charge for ${month} was not found.`);
-      const existing = await db.getFirstAsync<{ paid: number }>(
-        `SELECT COALESCE(SUM(CASE WHEN deleted = 0 THEN amount ELSE 0 END), 0) AS paid
-         FROM payments WHERE charge_id = ?`,
-        chargeId,
-      );
-      if ((existing?.paid ?? 0) > 0) {
-        throw new Error(`الشهر ${month} له دفعة مسجّلة بالفعل، لا يمكن استخدامه في دفعة مقدمة.`);
-      }
-    }
-
-    // Integer-cent split so the shares always add back up to exactly
-    // `amount` (a plain amount/count division can drift by a cent).
-    const totalCents = Math.round(amount * 100);
-    const count = orderedMonths.length;
-    const baseCents = Math.floor(totalCents / count);
-    const extraCents = totalCents - baseCents * count;
-
     for (let index = 0; index < orderedMonths.length; index += 1) {
       const month = orderedMonths[index];
       const chargeId = chargeIds.get(month);
       if (chargeId === undefined) throw new Error(`Charge for ${month} was not found.`);
-      const share = (baseCents + (index < extraCents ? 1 : 0)) / 100;
-      await db.runAsync('UPDATE charges SET amount_due = ? WHERE id = ?', share, chargeId);
+      const share = shares[index];
       await db.runAsync(
         'INSERT INTO payments (charge_id, amount, paid_date, note) VALUES (?, ?, ?, ?)',
         chargeId,
         share,
         paidDate,
-        note || 'دفعة مقدمة بسعر خاص',
+        note,
       );
       allocations.push({ chargeId, month, amount: share });
     }

@@ -4,15 +4,14 @@ import { AppText } from '@/components/ui/AppText';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useState } from 'react';
 import { MaterialIcons } from '@/components/ui/Icon';
-import { Pressable, StyleSheet, Switch, View } from '@/rn';
+import { Pressable, StyleSheet, View } from '@/rn';
 
 import { listApartmentPayments, softDeletePayment, type ApartmentPayment } from '@/db/payments';
 import { listApartments, type Apartment } from '@/db/apartments';
-import { getSetting } from '@/db/settings';
 import {
-  getApartmentYearPreviews,
-  recordAdvancePayment,
-  recordPayment,
+  getApartmentMonthPreview,
+  recordSplitPayment,
+  splitAmountEqually,
   type ApartmentMonthPreview,
 } from '@/services/billing';
 import { BigButton } from '@/components/ui/BigButton';
@@ -32,10 +31,20 @@ function localToday(): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-// Building can accept advance payment for years past the current calendar
-// year (e.g. 2 or 6 months at once), so the year navigator has no upper
-// limit tied to today's date - MAX_YEAR is only a sanity backstop.
+// The payment form accepts any year from START_YEAR up to MAX_YEAR: the
+// earlier-year arrow is disabled only at START_YEAR, the later-year arrow
+// only at MAX_YEAR (a sanity backstop, not tied to today's date).
+const START_YEAR = 2026;
 const MAX_YEAR = 2035;
+
+/** Keeps digits and a single decimal point (a trailing "." while typing is allowed). */
+function sanitizeAmount(value: string): string {
+  const firstDot = value.indexOf('.');
+  if (firstDot === -1) return value.replace(/\D/g, '');
+  const head = value.slice(0, firstDot + 1).replace(/[^\d.]/g, '');
+  const tail = value.slice(firstDot + 1).replace(/\D/g, '');
+  return head + tail;
+}
 
 function monthNameOnly(month: string): string {
   return getMonthLabel(month).split(' ')[0] ?? month;
@@ -49,24 +58,50 @@ interface MonthDisplay {
 /**
  * Display-only mapping from a month's due/paid amounts to a status label -
  * does not touch the underlying due/paid/status computation in billing.ts.
- * Distinguishes "لم تُحدد الفاتورة" (no due amount set), a plain unpaid/
- * partial/paid month, and "مدفوع مقدماً" for a future month paid in advance,
- * and never shows "مدفوع" for a month with nothing paid.
+ * due <= 0 means getDueForMonth found no invoice in effect for that month
+ * (see getApartmentMonthPreview/fillYearMonths): such a month is never
+ * blocked, so a payment can still land on it - "مسجل" if something was
+ * paid, "لا توجد فاتورة سارية" (neutral grey, not an error) otherwise.
+ * Never shows "مدفوع" when paid is 0. A surplus (paid > due) always shows
+ * as "مع زيادة", even for a future month, since the overpaid amount is the
+ * more useful fact to surface. formatMoney already appends "ج" - never
+ * append a literal "ج" after it (that was this file's "ج ج" bug).
  */
 function monthDisplay(preview: ApartmentMonthPreview, todayMonth: string): MonthDisplay {
   if (preview.due <= 0) {
-    return { label: 'لم تُحدد الفاتورة', color: theme.colors.muted };
+    if (preview.paid > 0) {
+      return { label: `مسجل ${formatMoney(preview.paid)}`, color: theme.colors.text };
+    }
+    return { label: 'لا توجد فاتورة سارية', color: theme.colors.muted };
   }
   if (preview.paid <= 0) {
     return { label: 'لم يدفع', color: theme.colors.danger };
   }
   if (preview.paid < preview.due) {
-    return { label: `جزئي — متبقي ${formatMoney(preview.due - preview.paid)}`, color: theme.colors.warning };
+    return { label: `جزئي - المتبقي ${formatMoney(preview.due - preview.paid)}`, color: theme.colors.warning };
+  }
+  if (preview.paid > preview.due) {
+    return { label: `مدفوع مع زيادة ${formatMoney(preview.paid - preview.due)}`, color: theme.colors.success };
   }
   if (preview.month > todayMonth) {
     return { label: 'مدفوع مقدماً', color: theme.colors.success };
   }
   return { label: 'مدفوع', color: theme.colors.success };
+}
+
+/**
+ * Builds all 12 calendar months of a year directly from
+ * getApartmentMonthPreview, month by month - that function already has no
+ * start_month cutoff and already falls back to due=0 when no invoice is in
+ * effect, so every month is always included and never blocks the grid.
+ */
+async function fillYearMonths(apartmentId: number, year: number): Promise<ApartmentMonthPreview[]> {
+  const full: ApartmentMonthPreview[] = [];
+  for (let monthNumber = 1; monthNumber <= 12; monthNumber += 1) {
+    const month = `${year}-${String(monthNumber).padStart(2, '0')}`;
+    full.push(await getApartmentMonthPreview(apartmentId, month));
+  }
+  return full;
 }
 
 export default function PaymentScreen() {
@@ -75,13 +110,13 @@ export default function PaymentScreen() {
   const apartmentId = Number(searchParams.get('apartmentId'));
   const initialMonth = searchParams.get('month') ?? localToday().slice(0, 7);
   const [apartment, setApartment] = useState<Apartment | null>(null);
-  const [year, setYear] = useState(Number(initialMonth.slice(0, 4)));
-  const [startYear, setStartYear] = useState<number | null>(null);
+  const [year, setYear] = useState(() => {
+    const routeYear = Number(initialMonth.slice(0, 4));
+    return Number.isInteger(routeYear) && routeYear >= START_YEAR ? routeYear : START_YEAR;
+  });
   const todayMonth = localToday().slice(0, 7);
   const [months, setMonths] = useState<ApartmentMonthPreview[]>([]);
-  const startInAdvanceMode = searchParams.get('advance') === '1';
-  const [selectedMonths, setSelectedMonths] = useState<string[]>(startInAdvanceMode ? [] : [initialMonth]);
-  const [advanceMode, setAdvanceMode] = useState(startInAdvanceMode);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([initialMonth]);
   const [amount, setAmount] = useState('');
   const [paidDate, setPaidDate] = useState(localToday());
   const [note, setNote] = useState('');
@@ -101,23 +136,21 @@ export default function PaymentScreen() {
       }
       const apartments = await listApartments(true);
       setApartment(apartments.find((item) => item.id === apartmentId) ?? null);
-      const [previews, payments, startMonthSetting] = await Promise.all([
-        getApartmentYearPreviews(apartmentId, year),
+      const [filled, payments] = await Promise.all([
+        fillYearMonths(apartmentId, year),
         listApartmentPayments(apartmentId),
-        getSetting('start_month'),
       ]);
-      setMonths(previews);
+      setMonths(filled);
       setHistory(payments);
-      if (startMonthSetting) setStartYear(Number(startMonthSetting.slice(0, 4)));
       const validSelections = clearSelection
         ? []
         : selectedMonths.filter((month) =>
-            previews.some((preview) => preview.month === month),
+            filled.some((preview) => preview.month === month),
           );
       const selectionChanged = clearSelection || validSelections.length !== selectedMonths.length;
       if (selectionChanged) setSelectedMonths(validSelections);
-      if (selectionChanged || amount === '') {
-        const total = previews
+      if (amount === '') {
+        const total = filled
           .filter((preview) => validSelections.includes(preview.month))
           .reduce((sum, preview) => sum + preview.remaining, 0);
         setAmount(total === 0 ? '' : String(total));
@@ -150,9 +183,12 @@ export default function PaymentScreen() {
       const next = current.includes(month)
         ? current.filter((value) => value !== month)
         : [...current, month];
-      // In advance mode the amount is the operator's own free total to split
-      // evenly, not the sum of each month's existing due - don't overwrite it.
-      if (!advanceMode) {
+      // Default the amount to the selected months' total remaining due only
+      // while the field is empty; once the operator types a value, toggling
+      // another month never overwrites it.
+      if (next.length === 0) {
+        setAmount('');
+      } else if (amount === '') {
         const nextTotal = months
           .filter((preview) => next.includes(preview.month))
           .reduce((total, preview) => total + preview.remaining, 0);
@@ -162,27 +198,36 @@ export default function PaymentScreen() {
     });
   };
 
-  const setAdvanceModeAndReset = (value: boolean) => {
-    setAdvanceMode(value);
-    setSelectedMonths([]);
-    setAmount('');
-    setSuccess(null);
-    setError(null);
-  };
-
-  const perMonthShare =
-    advanceMode && selectedMonths.length > 0 && Number.isFinite(Number(amount)) && Number(amount) > 0
-      ? Number(amount) / selectedMonths.length
-      : null;
-
   const changeYear = (delta: number) => {
     const nextYear = year + delta;
-    if (startYear !== null && nextYear < startYear) return;
-    if (nextYear > MAX_YEAR) return;
+    if (nextYear < START_YEAR || nextYear > MAX_YEAR) return;
     setSelectedMonths([]);
     setAmount('');
     setYear(nextYear);
   };
+
+  // Split preview: the entered total divided equally across the selected
+  // months (splitAmountEqually - same helper recordSplitPayment uses, so the
+  // preview always matches what gets saved), each shown against its own due.
+  const allocation = useMemo(() => {
+    const parsed = Number(amount);
+    const total = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    const selectedPreviews = months.filter((preview) => selectedMonths.includes(preview.month));
+    if (total <= 0 || selectedPreviews.length === 0) {
+      return { rows: [] as { month: string; share: number; result: string }[], total: 0 };
+    }
+    const shares = splitAmountEqually(total, selectedPreviews.length);
+    const rows = selectedPreviews.map((preview, index) => {
+      const share = shares[index];
+      let result: string;
+      if (preview.due <= 0) result = `مسجل ${formatMoney(share)}`;
+      else if (share < preview.due) result = `جزئي - المتبقي ${formatMoney(preview.due - share)}`;
+      else if (share > preview.due) result = `زيادة ${formatMoney(share - preview.due)}`;
+      else result = 'مدفوع';
+      return { month: preview.month, share, result };
+    });
+    return { rows, total: shares.reduce((sum, value) => sum + value, 0) };
+  }, [amount, months, selectedMonths]);
 
   const save = async () => {
     const paymentAmount = Number(amount);
@@ -194,32 +239,22 @@ export default function PaymentScreen() {
       setError('اكتب مبلغاً أكبر من صفر.');
       return;
     }
-    if (advanceMode) {
-      if (selectedMonths.some((month) => month <= todayMonth)) {
-        setError('الدفعة المقدمة تُستخدم للشهور المستقبلية فقط.');
-        return;
-      }
-    } else if (paymentAmount > selectedBalance) {
-      setError(`المبلغ أكبر من المتبقي المحدد (${formatMoney(selectedBalance)}).`);
-      return;
-    }
     setSaving(true);
     setError(null);
     setSuccess(null);
     try {
-      const allocations = advanceMode
-        ? await recordAdvancePayment(apartmentId, selectedMonths, paymentAmount, paidDate, note.trim())
-        : await recordPayment(apartmentId, selectedMonths, paymentAmount, paidDate, note.trim());
+      // One call per selected month, inside recordSplitPayment's own
+      // transaction: the existing recordPayment can't take one arbitrary
+      // total split evenly (it fills each month's own due in order and
+      // blocks an amount above the remaining balance), so this adds a
+      // sibling function in billing.ts rather than changing recordPayment's
+      // signature or behavior for its other callers.
+      const allocations = await recordSplitPayment(apartmentId, selectedMonths, paymentAmount, paidDate, note.trim());
       const monthsLabel = allocations.map((item) => getMonthLabel(item.month)).join('، ');
-      setSuccess(
-        advanceMode
-          ? `تم تسجيل دفعة مقدمة ${formatMoney(paymentAmount)} مقسّمة على ${monthsLabel}.`
-          : `تم تسجيل ${formatMoney(paymentAmount)} عن ${monthsLabel}.`,
-      );
+      setSuccess(`تم تسجيل ${formatMoney(paymentAmount)} عن ${monthsLabel}.`);
       setSelectedMonths([]);
       setAmount('');
       setNote('');
-      setAdvanceMode(false);
       await load(true);
     } catch (saveError) {
       setError(arabicErrorMessage(saveError, 'تعذر تسجيل الدفعة. تحقق من المبلغ والشهور المحددة.'));
@@ -249,148 +284,134 @@ export default function PaymentScreen() {
           title="تسجيل دفعة"
           subtitle={apartment ? `شقة ${apartment.number}${apartment.owner_name ? ` - ${apartment.owner_name}` : ''}` : ''}
         />
-        <Card style={styles.yearCard}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="السنة السابقة"
-            accessibilityState={{ disabled: startYear !== null && year <= startYear }}
-            disabled={startYear !== null && year <= startYear}
-            onPress={() => changeYear(-1)}
-            style={[styles.yearArrow, startYear !== null && year <= startYear && styles.yearArrowDisabled]}>
-            <MaterialIcons name="chevron-right" size={theme.sizes.iconLarge} color={startYear !== null && year <= startYear ? theme.colors.muted : theme.colors.primary} />
-          </Pressable>
-          <AppText style={styles.yearText}>{year}</AppText>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="السنة التالية"
-            accessibilityState={{ disabled: year >= MAX_YEAR }}
-            disabled={year >= MAX_YEAR}
-            onPress={() => changeYear(1)}
-            style={[styles.yearArrow, year >= MAX_YEAR && styles.yearArrowDisabled]}>
-            <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={year >= MAX_YEAR ? theme.colors.muted : theme.colors.primary} />
-          </Pressable>
-        </Card>
-        <SectionHeader title="اختر شهراً أو أكثر" />
-        {loading ? <AppText style={styles.message}>جارٍ تحميل الشهور وسجل الدفعات...</AppText> : null}
-        {!loading && months.length === 0 ? (
-          <EmptyState message="لا توجد اشتراكات مسجلة لهذه الشقة في هذه السنة." />
-        ) : null}
-        {months.length > 0 ? (
-          <View className="month-picker-grid" style={styles.monthGrid}>
-            {months.map((preview) => {
-              const checked = selectedMonths.includes(preview.month);
-              const display = monthDisplay(preview, todayMonth);
-              const blockedInAdvanceMode = advanceMode && (preview.month <= todayMonth || preview.paid > 0);
-              return (
-                <Pressable
-                  key={preview.month}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked, disabled: blockedInAdvanceMode }}
-                  disabled={blockedInAdvanceMode}
-                  onPress={() => toggleMonth(preview.month)}
-                  style={styles.monthCellPressable}>
-                  <View style={[
-                    styles.monthCell,
-                    checked && styles.monthCellSelected,
-                    blockedInAdvanceMode && styles.monthCellBlocked,
-                  ]}>
-                    <AppText style={styles.monthCellName} numberOfLines={1}>{monthNameOnly(preview.month)}</AppText>
-                    <AppText style={[styles.monthCellStatus, { color: display.color }]} numberOfLines={1}>
-                      {display.label}
-                    </AppText>
-                    {checked ? (
-                      <View style={styles.monthCellCheck}>
-                        <MaterialIcons name="check-circle" size={theme.sizes.iconSmall} color={theme.colors.primary} />
-                      </View>
-                    ) : null}
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-        <View style={styles.advanceRow}>
-          <AppText style={styles.advanceLabel}>
-            دفعة مقدّمة بسعر خاص — تقسّم المبلغ بالتساوي على الشهور المختارة وتُسجَّلها مدفوعة بالكامل
-          </AppText>
-          <View style={styles.switchState}>
-            <AppText style={styles.switchStateText}>{advanceMode ? 'نعم' : 'لا'}</AppText>
-            <Switch
-              value={advanceMode}
-              onValueChange={setAdvanceModeAndReset}
-              trackColor={{ true: theme.colors.primary }}
-              accessibilityLabel="دفعة مقدمة بسعر خاص"
-            />
-          </View>
-        </View>
-        {advanceMode ? (
-          <AppText style={styles.helper}>
-            الدفعة المقدمة للشهور المستقبلية فقط، ولا تشمل شهراً له دفعة مسجّلة من قبل.
-          </AppText>
-        ) : null}
-        <SectionHeader title="بيانات الدفع" />
-        <FormField
-          label="المبلغ"
-          value={amount}
-          onChangeText={(value) => {
-            setAmount(value);
-            setSuccess(null);
-          }}
-          keyboardType="decimal-pad"
-          placeholder={advanceMode ? 'اكتب المبلغ الإجمالي ليُقسّم على الشهور' : 'يُحسب من الشهور المحددة'}
-        />
-        {advanceMode ? (
-          <AppText style={styles.helper}>
-            {perMonthShare !== null
-              ? `سيُقسّم إلى ${formatMoney(perMonthShare)} لكل شهر من ${selectedMonths.length} شهور.`
-              : 'اختر الشهور واكتب المبلغ الإجمالي.'}
-          </AppText>
-        ) : (
-          <AppText style={styles.helper}>المتبقي للشهور المحددة: {formatMoney(selectedBalance)}</AppText>
-        )}
-        <FormField
-          label="تاريخ الدفع"
-          value={paidDate}
-          onChangeText={setPaidDate}
-          placeholder="مثال: 2026-01-31"
-        />
-        <FormField
-          label="ملاحظة (اختياري)"
-          value={note}
-          onChangeText={setNote}
-          placeholder="اكتب ملاحظة"
-        />
-        {error ? <AppText style={styles.error}>{error}</AppText> : null}
-        {success ? <AppText style={styles.success}>{success}</AppText> : null}
-        <BigButton
-          title={saving ? 'جارٍ تسجيل الدفع...' : 'تسجيل الدفع'}
-          onPress={() => void save()}
-          disabled={saving || loading}
-        />
-        <SectionHeader title="سجل الدفعات" />
-        {history.length === 0 ? <EmptyState message="لا توجد دفعات مسجلة لهذه الشقة." /> : null}
-        {history.map((payment) => (
-          <Card key={payment.id}>
-            <View style={styles.historyRow}>
-              <View style={styles.historyDetails}>
-                <AppText style={styles.monthName}>
-                  {payment.type === 'monthly'
-                    ? getMonthLabel(payment.month ?? '')
-                    : payment.special_title ?? 'تحصيل خاص'}
-                </AppText>
-                <AppText style={styles.helper}>{formatDate(payment.paid_date)}</AppText>
-                {payment.note ? <AppText style={styles.helper}>{payment.note}</AppText> : null}
-              </View>
-              <MoneyText amount={payment.amount} size={theme.typography.section} />
+        <View style={styles.form}>
+          <View className="payment-amount-row" style={styles.amountRow}>
+            <View style={styles.amountField}>
+              <FormField
+                label="المبلغ الإجمالي"
+                value={amount}
+                onChangeText={(value) => {
+                  setAmount(sanitizeAmount(value));
+                  setSuccess(null);
+                }}
+                keyboardType="decimal-pad"
+                placeholder="اكتب المبلغ الإجمالي"
+              />
             </View>
+            <View style={styles.remainingBox}>
+              <AppText style={styles.remainingLabel}>المتبقي للشهور المحددة</AppText>
+              <AppText style={styles.remainingValue}>{formatMoney(selectedBalance)}</AppText>
+            </View>
+          </View>
+          <Card style={styles.yearCard}>
             <Pressable
               accessibilityRole="button"
-              onPress={() => setPendingDelete(payment)}
-              style={styles.deleteButton}>
-              <AppText style={styles.deleteText}>حذف الدفعة</AppText>
+              accessibilityLabel="السنة السابقة"
+              accessibilityState={{ disabled: year <= START_YEAR }}
+              disabled={year <= START_YEAR}
+              onPress={() => changeYear(-1)}
+              style={[styles.yearArrow, year <= START_YEAR && styles.yearArrowDisabled]}>
+              <MaterialIcons name="chevron-right" size={theme.sizes.iconLarge} color={year <= START_YEAR ? theme.colors.muted : theme.colors.primary} />
+            </Pressable>
+            <AppText style={styles.yearText}>{year}</AppText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="السنة التالية"
+              accessibilityState={{ disabled: year >= MAX_YEAR }}
+              disabled={year >= MAX_YEAR}
+              onPress={() => changeYear(1)}
+              style={[styles.yearArrow, year >= MAX_YEAR && styles.yearArrowDisabled]}>
+              <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={year >= MAX_YEAR ? theme.colors.muted : theme.colors.primary} />
             </Pressable>
           </Card>
-        ))}
+          <SectionHeader title="اختر شهراً أو أكثر" />
+          {loading ? <AppText style={styles.message}>جارٍ تحميل الشهور وسجل الدفعات...</AppText> : null}
+          {months.length > 0 ? (
+            <View className="month-picker-grid" style={styles.monthGrid}>
+              {months.map((preview) => {
+                const checked = selectedMonths.includes(preview.month);
+                const display = monthDisplay(preview, todayMonth);
+                return (
+                  <Pressable
+                    key={preview.month}
+                    className="month-picker-cell"
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked }}
+                    onPress={() => toggleMonth(preview.month)}
+                    style={styles.monthCellPressable}>
+                    <View style={[styles.monthCell, checked && styles.monthCellSelected]}>
+                      <AppText style={styles.monthCellName} numberOfLines={1}>{monthNameOnly(preview.month)}</AppText>
+                      <AppText style={[styles.monthCellStatus, { color: display.color }]} numberOfLines={1}>
+                        {display.label}
+                      </AppText>
+                      {checked ? (
+                        <View style={styles.monthCellCheck}>
+                          <MaterialIcons name="check-circle" size={theme.sizes.iconSmall} color={theme.colors.primary} />
+                        </View>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+          {allocation.rows.length > 0 ? (
+            <View style={styles.previewBox}>
+              <AppText style={styles.previewTitle}>توزيع المبلغ على الشهور المختارة</AppText>
+              {allocation.rows.map((row) => (
+                <AppText key={row.month} style={styles.previewLine}>
+                  {getMonthLabel(row.month)}: {formatMoney(row.share)} — {row.result}
+                </AppText>
+              ))}
+              <AppText style={styles.previewTotal}>الإجمالي: {formatMoney(allocation.total)}</AppText>
+            </View>
+          ) : null}
+          <SectionHeader title="بيانات الدفع" />
+          <FormField
+            label="تاريخ الدفع"
+            value={paidDate}
+            onChangeText={setPaidDate}
+            placeholder="مثال: 2026-01-31"
+          />
+          <FormField
+            label="ملاحظة (اختياري)"
+            value={note}
+            onChangeText={setNote}
+            placeholder="اكتب ملاحظة"
+          />
+          {error ? <AppText style={styles.error}>{error}</AppText> : null}
+          {success ? <AppText style={styles.success}>{success}</AppText> : null}
+          <BigButton
+            title={saving ? 'جارٍ تسجيل الدفع...' : 'تسجيل الدفع'}
+            onPress={() => void save()}
+            disabled={saving || loading || !(Number(amount) > 0) || selectedMonths.length === 0}
+            style={styles.saveButton}
+          />
+          <SectionHeader title="سجل الدفعات" />
+          {history.length === 0 ? <EmptyState message="لا توجد دفعات مسجلة لهذه الشقة." /> : null}
+          {history.map((payment) => (
+            <Card key={payment.id}>
+              <View style={styles.historyRow}>
+                <View style={styles.historyDetails}>
+                  <AppText style={styles.monthName}>
+                    {payment.type === 'monthly'
+                      ? getMonthLabel(payment.month ?? '')
+                      : payment.special_title ?? 'تحصيل خاص'}
+                  </AppText>
+                  <AppText style={styles.helper}>{formatDate(payment.paid_date)}</AppText>
+                  {payment.note ? <AppText style={styles.helper}>{payment.note}</AppText> : null}
+                </View>
+                <MoneyText amount={payment.amount} size={theme.typography.section} />
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setPendingDelete(payment)}
+                style={styles.deleteButton}>
+                <AppText style={styles.deleteText}>حذف الدفعة</AppText>
+              </Pressable>
+            </Card>
+          ))}
+        </View>
       </View>
 
       <ConfirmDialog
@@ -431,6 +452,7 @@ const styles = StyleSheet.create({
     direction: 'rtl',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minWidth: 0,
   },
   yearArrow: {
     minWidth: theme.sizes.avatar,
@@ -487,9 +509,6 @@ const styles = StyleSheet.create({
   monthCellSelected: {
     borderColor: theme.colors.primary,
   },
-  monthCellBlocked: {
-    opacity: 0.45,
-  },
   monthCellName: {
     color: theme.colors.text,
     fontSize: theme.typography.small,
@@ -506,34 +525,79 @@ const styles = StyleSheet.create({
     top: 4,
     insetInlineEnd: 4,
   },
+  form: {
+    width: '100%',
+    maxWidth: 720,
+    minWidth: 0,
+    alignSelf: 'flex-start',
+    gap: theme.spacingScale.sm,
+  },
+  amountRow: {
+    flexDirection: 'row',
+    gap: theme.spacingScale.sm,
+    minWidth: 0,
+  },
+  amountField: {
+    flex: 1,
+    minWidth: 0,
+  },
+  remainingBox: {
+    flexShrink: 0,
+    justifyContent: 'center',
+    gap: 2,
+    paddingHorizontal: 12,
+    minHeight: 40,
+    borderRadius: 8,
+    borderWidth: theme.borderWidths.hairline,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface,
+  },
+  remainingLabel: {
+    color: theme.colors.secondaryText,
+    fontSize: 13,
+    fontFamily: theme.typography.medium,
+    textAlign: 'auto',
+  },
+  remainingValue: {
+    color: theme.colors.text,
+    fontSize: theme.typography.small,
+    fontFamily: theme.typography.extraBold,
+    textAlign: 'auto',
+  },
+  previewBox: {
+    gap: 4,
+    padding: 12,
+    minWidth: 0,
+    borderRadius: theme.radii.sm,
+    borderWidth: theme.borderWidths.hairline,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface,
+  },
+  previewTitle: {
+    color: theme.colors.secondaryText,
+    fontSize: 13,
+    fontFamily: theme.typography.bold,
+    textAlign: 'auto',
+  },
+  previewLine: {
+    color: theme.colors.text,
+    fontSize: theme.typography.small,
+    fontFamily: theme.typography.medium,
+    textAlign: 'auto',
+  },
+  previewTotal: {
+    color: theme.colors.text,
+    fontSize: theme.typography.small,
+    fontFamily: theme.typography.extraBold,
+    textAlign: 'auto',
+  },
+  saveButton: {
+    width: '100%',
+  },
   helper: {
     color: theme.colors.secondaryText,
     fontSize: theme.typography.body,
     textAlign: 'auto',
-  },
-  advanceRow: {
-    minHeight: theme.sizes.touchCompact,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.spacingScale.sm,
-  },
-  advanceLabel: {
-    flex: 1,
-    color: theme.colors.text,
-    fontSize: theme.typography.body,
-    fontFamily: theme.typography.medium,
-    textAlign: 'auto',
-  },
-  switchState: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.spacingScale.xs,
-  },
-  switchStateText: {
-    color: theme.colors.secondaryText,
-    fontSize: 14,
-    fontFamily: theme.typography.bold,
   },
   error: {
     color: theme.colors.danger,
@@ -551,9 +615,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: theme.spacingScale.xs,
+    minWidth: 0,
   },
   historyDetails: {
     flex: 1,
+    minWidth: 0,
     gap: theme.spacingScale.xs,
     alignItems: 'flex-end',
   },

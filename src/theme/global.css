@@ -186,6 +186,26 @@ textarea {
   }
 }
 
+/* Payment page month cells: visible keyboard focus ring. Pressable sets
+   `outline: none` inline, so !important is required to beat it. */
+.month-picker-cell:focus-visible {
+  outline: 2px solid #0F766E !important;
+  outline-offset: 2px;
+}
+
+/* Payment page amount row: amount field + remaining card side by side,
+   stacked (full width each) below 600px. View sets flex-direction inline
+   (rn/components.tsx), which beats a plain class rule, so !important is
+   required here too (see .topbar-actions-full above for the same reason). */
+@media (max-width: 599px) {
+  .payment-amount-row {
+    flex-direction: column !important;
+  }
+  .payment-amount-row > * {
+    width: 100%;
+  }
+}
+
 /* Responsive shell breakpoints (see AppShell.tsx / Sidebar.tsx) */
 .app-sidebar {
   width: 260px;

@@ -14,13 +14,11 @@ export async function seedStagingLedgerData(): Promise<void> {
   if ((existing?.count ?? 0) > 0) return;
 
   await db.withTransactionAsync(async () => {
-    const apartmentCount = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM apartments');
-    if ((apartmentCount?.count ?? 0) === 0) {
-      for (const number of seedData.apartments) {
-        await db.runAsync('INSERT INTO apartments (number, owner_name) VALUES (?, ?)', number, '');
-      }
-    }
-
+    // The 20 apartment numbers themselves are ensured unconditionally by
+    // ensureLedgerApartments() in schema.ts on every startup (so they exist
+    // even before this one-time seed has a chance to run, and without
+    // disturbing any real apartment already on file) - only the month/item/
+    // collection rows below are this function's own job.
     for (const row of seedData.months) {
       await db.runAsync(
         `INSERT INTO ledger_months (month, opening, collection, expenses_total, unknown_deduction, closing_paper, note)

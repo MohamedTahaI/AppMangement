@@ -2,7 +2,7 @@ import type { Apartment } from '../db/apartments';
 import { getDatabase, markDirty } from '../db/schema';
 import { getSetting } from '../db/settings';
 
-export type ChargeStatus = 'paid' | 'partial' | 'unpaid';
+export type ChargeStatus = 'paid' | 'partial' | 'unpaid' | 'no_fee' | 'not_due';
 
 export interface ChargeSummary {
   chargeId: number;
@@ -78,6 +78,30 @@ function statusFor(due: number, paid: number): ChargeStatus {
 }
 
 /**
+ * The one statusOf for monthly charges (not specials, which keep statusFor's
+ * paid/partial/unpaid): paid > 0 always wins ("دفع"), then a month that
+ * hasn't arrived yet ("لم يُستحق بعد"), then a due month with no invoice in
+ * effect ("لا توجد فاتورة سارية"), else "لم يدفع". Never produces 'partial'.
+ */
+function monthlyStatusOf(paid: number, hasFee: boolean, isDue: boolean): ChargeStatus {
+  if (paid > 0) return 'paid';
+  if (!isDue) return 'not_due';
+  if (!hasFee) return 'no_fee';
+  return 'unpaid';
+}
+
+/**
+ * The single source of truth for the start month (rule A): never throws,
+ * falls back to the current month if the setting is missing or malformed
+ * rather than blocking every screen that reads it.
+ */
+export async function getStartMonth(): Promise<string> {
+  const stored = await getSetting('start_month');
+  if (stored && /^\d{4}-(0[1-9]|1[0-2])$/.test(stored)) return stored;
+  return currentMonth();
+}
+
+/**
  * The single lookup for "what invoice is in effect at month M": the most
  * recent fee_rates row whose effective_from is on or before M, or null if
  * none is. getDueForMonth, ensureChargeWithDb and ensureChargeAllowingNoDue
@@ -100,6 +124,13 @@ export async function getDueForMonth(month: string): Promise<number | null> {
   return getDueForMonthWithDb(db, month);
 }
 
+/**
+ * Creates (or finds) the monthly charge row for one apartment/month. Never
+ * throws when no invoice is in effect for that month (rule B) - it stores
+ * amount_due = 0 instead, so a payment can still be recorded; the status
+ * shown to the user is derived separately by monthlyStatusOf, which treats a
+ * missing invoice as a neutral "لا توجد فاتورة سارية" rather than an error.
+ */
 async function ensureChargeWithDb(
   db: Awaited<ReturnType<typeof getDatabase>>,
   apartmentId: number,
@@ -107,42 +138,7 @@ async function ensureChargeWithDb(
 ): Promise<{ chargeId: number; created: boolean }> {
   assertMonth(month);
   const due = await getDueForMonthWithDb(db, month);
-  if (due === null) {
-    throw new Error(`No monthly fee is configured for ${month}.`);
-  }
 
-  const result = await db.runAsync(
-    `INSERT OR IGNORE INTO charges (apartment_id, type, month, amount_due)
-     VALUES (?, 'monthly', ?, ?)`,
-    apartmentId,
-    month,
-    due,
-  );
-  if (result.changes > 0) await markDirty(db);
-
-  const charge = await db.getFirstAsync<{ id: number }>(
-    "SELECT id FROM charges WHERE apartment_id = ? AND type = 'monthly' AND month = ?",
-    apartmentId,
-    month,
-  );
-  if (!charge) throw new Error(`Could not create or find charge for apartment ${apartmentId}.`);
-  return { chargeId: charge.id, created: result.changes > 0 };
-}
-
-/**
- * Same as ensureChargeWithDb, but for the payment page's split payment:
- * never throws for a month with no invoice in effect - it creates the
- * charge with amount_due = 0 instead, so a payment can still be recorded
- * (ApartmentMonthPreview then reports it as due <= 0, which the UI shows as
- * "مسجل"/"لا توجد فاتورة سارية" rather than a normal due/paid comparison).
- */
-async function ensureChargeAllowingNoDue(
-  db: Awaited<ReturnType<typeof getDatabase>>,
-  apartmentId: number,
-  month: string,
-): Promise<number> {
-  assertMonth(month);
-  const due = await getDueForMonthWithDb(db, month);
   const result = await db.runAsync(
     `INSERT OR IGNORE INTO charges (apartment_id, type, month, amount_due)
      VALUES (?, 'monthly', ?, ?)`,
@@ -158,13 +154,7 @@ async function ensureChargeAllowingNoDue(
     month,
   );
   if (!charge) throw new Error(`Could not create or find charge for apartment ${apartmentId}.`);
-  return charge.id;
-}
-
-export async function getFeeForMonth(month: string): Promise<number> {
-  const due = await getDueForMonth(month);
-  if (due === null) throw new Error(`No monthly fee is configured for ${month}.`);
-  return due;
+  return { chargeId: charge.id, created: result.changes > 0 };
 }
 
 export async function ensureCharge(apartmentId: number, month: string): Promise<number> {
@@ -176,9 +166,7 @@ export async function ensureCharge(apartmentId: number, month: string): Promise<
 export async function ensureMonthlyCharges(month = currentMonth()): Promise<number> {
   assertMonth(month);
   const db = await getDatabase();
-  const startMonth = await getSetting('start_month');
-  if (!startMonth) throw new Error('The start_month setting is missing.');
-  assertMonth(startMonth);
+  const startMonth = await getStartMonth();
 
   const thisMonth = currentMonth();
   if (startMonth > thisMonth && month <= thisMonth) return 0;
@@ -188,15 +176,23 @@ export async function ensureMonthlyCharges(month = currentMonth()): Promise<numb
   );
   let created = 0;
   for (let cursor = startMonth; cursor <= thisMonth; cursor = shiftMonth(cursor, 1)) {
+    // Skip a month with no invoice in effect instead of freezing a 0-due
+    // charge for it (rule E): setting a fee later must still be able to
+    // update that month's due the first time it is actually used.
+    const due = await getDueForMonthWithDb(db, cursor);
+    if (due === null) continue;
     for (const apartment of apartments) {
       const result = await ensureChargeWithDb(db, apartment.id, cursor);
       if (result.created) created += 1;
     }
   }
   if (month > thisMonth) {
-    for (const apartment of apartments) {
-      const result = await ensureChargeWithDb(db, apartment.id, month);
-      if (result.created) created += 1;
+    const due = await getDueForMonthWithDb(db, month);
+    if (due !== null) {
+      for (const apartment of apartments) {
+        const result = await ensureChargeWithDb(db, apartment.id, month);
+        if (result.created) created += 1;
+      }
     }
   }
   return created;
@@ -237,10 +233,15 @@ export async function getChargeSummary(chargeId: number): Promise<ChargeSummary>
 export async function getMonthlyApartmentRows(month: string): Promise<MonthlyApartmentRow[]> {
   assertMonth(month);
   const db = await getDatabase();
-  const startMonth = await getSetting('start_month');
-  if (!startMonth) throw new Error('The start_month setting is missing.');
+  const startMonth = await getStartMonth();
   if (month < startMonth) return [];
-  await ensureMonthlyCharges(month);
+  const thisMonth = currentMonth();
+  const isDue = month <= thisMonth;
+  // Charges are only materialized for due months - viewing a future month
+  // must never create or require one (rule C).
+  if (isDue) await ensureMonthlyCharges(month);
+  const liveDue = await getDueForMonthWithDb(db, month);
+
   const rows = await db.getAllAsync<{
     id: number;
     number: string;
@@ -261,9 +262,13 @@ export async function getMonthlyApartmentRows(month: string): Promise<MonthlyApa
     month,
   );
   return rows.map((row) => {
-    if (row.charge_id === null || row.amount_due === null) {
-      throw new Error(`Monthly charge for apartment ${row.number} was not created.`);
-    }
+    const hasCharge = row.charge_id !== null;
+    // A charge only ever gets created when a fee existed at the time
+    // (ensureMonthlyCharges skips no-fee months), so its presence alone
+    // means hasFee - no need to re-check the live fee for that case.
+    const due = hasCharge ? (row.amount_due ?? 0) : (liveDue ?? 0);
+    const hasFee = hasCharge ? true : liveDue !== null;
+    const paid = row.paid;
     return {
       apartment: {
         id: row.id,
@@ -272,15 +277,15 @@ export async function getMonthlyApartmentRows(month: string): Promise<MonthlyApa
         active: row.active,
       },
       summary: {
-        chargeId: row.charge_id,
+        chargeId: row.charge_id ?? 0,
         apartmentId: row.id,
         type: 'monthly',
         month,
         specialId: null,
-        due: row.amount_due,
-        paid: row.paid,
-        remaining: Math.max(0, row.amount_due - row.paid),
-        status: statusFor(row.amount_due, row.paid),
+        due,
+        paid,
+        remaining: Math.max(0, due - paid),
+        status: monthlyStatusOf(paid, hasFee, isDue),
       },
     };
   });
@@ -294,8 +299,8 @@ export async function getApartmentYearPreviews(
     throw new Error('Year must be a four-digit calendar year.');
   }
   const db = await getDatabase();
-  const startMonth = await getSetting('start_month');
-  if (!startMonth) throw new Error('The start_month setting is missing.');
+  const startMonth = await getStartMonth();
+  const thisMonth = currentMonth();
   const charges = await db.getAllAsync<{
     id: number;
     month: string;
@@ -317,36 +322,38 @@ export async function getApartmentYearPreviews(
 
   for (let monthNumber = 1; monthNumber <= 12; monthNumber += 1) {
     const month = `${year}-${String(monthNumber).padStart(2, '0')}`;
-    if (month < startMonth) continue;
+    // Rule A: months before the start are hidden from due lists. Rule F: a
+    // future month is never posted to the account, so it is not a row here
+    // even if it already has an advance-payment charge (it still shows in
+    // the payments log and the balance, just not as an account row).
+    if (month < startMonth || month > thisMonth) continue;
 
     const existing = chargesByMonth.get(month);
     if (existing) {
+      const paid = existing.paid;
       previews.push({
         month,
         chargeId: existing.id,
         due: existing.amount_due,
-        paid: existing.paid,
-        remaining: Math.max(0, existing.amount_due - existing.paid),
-        status: statusFor(existing.amount_due, existing.paid),
+        paid,
+        remaining: Math.max(0, existing.amount_due - paid),
+        status: monthlyStatusOf(paid, true, true),
       });
       continue;
     }
 
-    try {
-      const due = await getFeeForMonth(month);
-      previews.push({
-        month,
-        chargeId: null,
-        due,
-        paid: 0,
-        remaining: due,
-        status: statusFor(due, 0),
-      });
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.startsWith('No monthly fee is configured')) {
-        throw error;
-      }
-    }
+    // No charge yet for a due month: show it live from the fee in effect
+    // right now rather than silently omitting it (rule B/F) - a due month
+    // with no invoice shows as a neutral "لا توجد فاتورة سارية" row.
+    const due = await getDueForMonthWithDb(db, month);
+    previews.push({
+      month,
+      chargeId: null,
+      due: due ?? 0,
+      paid: 0,
+      remaining: due ?? 0,
+      status: monthlyStatusOf(0, due !== null, true),
+    });
   }
   return previews;
 }
@@ -503,7 +510,8 @@ export async function recordSplitPayment(
   const db = await getDatabase();
   const chargeIds = new Map<string, number>();
   for (const month of orderedMonths) {
-    chargeIds.set(month, await ensureChargeAllowingNoDue(db, apartmentId, month));
+    const result = await ensureChargeWithDb(db, apartmentId, month);
+    chargeIds.set(month, result.chargeId);
   }
 
   const shares = splitAmountEqually(amount, orderedMonths.length);
@@ -678,6 +686,12 @@ export async function getBalanceThroughMonth(month: string): Promise<number> {
 
 export async function getUnpaidForMonth(month: string): Promise<UnpaidCharge[]> {
   assertMonth(month);
+  const thisMonth = currentMonth();
+  // Rule C/H: a future month is never due, so it is never "لم يدفعوا" -
+  // return empty rather than materializing charges for it.
+  if (month > thisMonth) return [];
+  const startMonth = await getStartMonth();
+  if (month < startMonth) return [];
   await ensureMonthlyCharges(month);
   const db = await getDatabase();
   const rows = await db.getAllAsync<{
@@ -697,10 +711,13 @@ export async function getUnpaidForMonth(month: string): Promise<UnpaidCharge[]> 
      LEFT JOIN payments p ON p.charge_id = c.id
      WHERE c.type = 'monthly' AND c.month = ?
      GROUP BY c.id, a.id
-     HAVING paid < c.amount_due
+     HAVING paid = 0
      ORDER BY a.number`,
     month,
   );
+  // A charge only exists here when a fee was in effect when it was created
+  // (ensureMonthlyCharges skips no-fee months), so paid = 0 always means
+  // "لم يدفع" - never 'partial' (rule D: paid > 0 is always "دفع").
   return rows.map((row) => ({
     chargeId: row.id,
     apartmentId: row.apartment_id,
@@ -710,7 +727,7 @@ export async function getUnpaidForMonth(month: string): Promise<UnpaidCharge[]> 
     due: row.amount_due,
     paid: row.paid,
     remaining: Math.max(0, row.amount_due - row.paid),
-    status: statusFor(row.amount_due, row.paid),
+    status: 'unpaid',
     apartmentNumber: row.number,
     ownerName: row.owner_name,
   }));

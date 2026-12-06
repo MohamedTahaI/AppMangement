@@ -8,27 +8,35 @@ import type { ChargeStatus } from '@/services/billing';
 import { theme } from './theme';
 
 const LABELS: Record<ChargeStatus, string> = {
-  paid: 'مدفوع',
+  paid: 'دفع',
   partial: 'جزئي',
   unpaid: 'لم يدفع',
+  no_fee: 'لا توجد فاتورة سارية',
+  not_due: 'لم يُستحق بعد',
 };
 
 const ICONS: Record<ChargeStatus, string> = {
   paid: 'check-circle',
   partial: 'schedule',
   unpaid: 'error-outline',
+  no_fee: 'info-outline',
+  not_due: 'schedule',
 };
 
 const BACKGROUNDS: Record<ChargeStatus, string> = {
   paid: theme.colors.paidBackground,
   partial: theme.colors.partialBackground,
   unpaid: theme.colors.unpaidBackground,
+  no_fee: theme.colors.neutralBackground,
+  not_due: theme.colors.neutralBackground,
 };
 
 const COLORS: Record<ChargeStatus, string> = {
   paid: theme.colors.success,
   partial: theme.colors.warning,
   unpaid: theme.colors.danger,
+  no_fee: theme.colors.muted,
+  not_due: theme.colors.muted,
 };
 
 export interface StatusChipProps {

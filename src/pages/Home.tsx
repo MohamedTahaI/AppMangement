@@ -469,7 +469,12 @@ export default function HomeScreen() {
             action={<Pressable onPress={() => navigate(`${routes.overdue}?month=${encodeURIComponent(month)}`)}><AppText style={styles.link}>عرض الكل</AppText></Pressable>}
           />
           <Card variant="surface" style={styles.unpaidCard}>
-            {sortedUnpaid.length === 0 ? (
+            {sortedUnpaid.length === 0 && month > getCurrentMonth() ? (
+              <View style={styles.unpaidEmptyRow}>
+                <MaterialIcons name="schedule" size={theme.sizes.icon} color={theme.colors.muted} />
+                <AppText style={styles.unpaidEmptyText}>هذا الشهر لم يبدأ بعد</AppText>
+              </View>
+            ) : sortedUnpaid.length === 0 ? (
               <View style={styles.unpaidEmptyRow}>
                 <MaterialIcons name="check-circle" size={theme.sizes.icon} color={theme.colors.success} />
                 <AppText style={styles.unpaidEmptyText}>كل الشقق دفعت هذا الشهر</AppText>

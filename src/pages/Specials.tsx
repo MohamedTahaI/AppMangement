@@ -44,7 +44,7 @@ export default function SpecialsScreen() {
   const [createVisible, setCreateVisible] = useState(false);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
-  const [months, setMonths] = useState<string[]>([]);
+  const [months, setMonths] = useState<string[]>([getCurrentMonth()]);
   const [note, setNote] = useState('');
   const [pendingClose, setPendingClose] = useState<SpecialCollectionSummary | null>(null);
 
@@ -110,7 +110,7 @@ export default function SpecialsScreen() {
       setCreateVisible(false);
       setTitle('');
       setAmount('');
-      setMonths([]);
+      setMonths([getCurrentMonth()]);
       setNote('');
       setNotice('تم إنشاء التحصيل الخاص للشقق النشطة.');
       await load();

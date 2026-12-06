@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { StyleSheet } from '@/rn';
 
 import { listFeeRates, setFeeRate } from '@/db/fees';
-import { getFeeForMonth } from '@/services/billing';
+import { getDueForMonth } from '@/services/billing';
 import { BigButton } from '@/components/ui/BigButton';
 import { BackButton } from '@/components/ui/BackButton';
 import { AppBottomSheet } from '@/components/ui/AppBottomSheet';
@@ -37,7 +37,10 @@ export default function FeeScreen() {
     setLoading(true);
     setError(null);
     try {
-      setCurrentFee(await getFeeForMonth(getCurrentMonth()));
+      // A month with no invoice yet (e.g. before the first fee is ever set)
+      // is a normal state, not an error (rule B): getDueForMonth returns
+      // null and the "لا توجد فاتورة سارية" card below handles it.
+      setCurrentFee(await getDueForMonth(getCurrentMonth()));
       const rates = await listFeeRates();
       const row = rates.find((rate) => rate.effective_from === month);
       setExistingMonthRate(row !== undefined);
@@ -100,10 +103,15 @@ export default function FeeScreen() {
             <MoneyText amount={currentFee} />
           </Card>
         ) : null}
+        {!loading && currentFee === null ? (
+          <Card variant="surface">
+            <AppText style={styles.noFee}>لا توجد فاتورة سارية لهذا الشهر</AppText>
+          </Card>
+        ) : null}
         <BigButton
           title="تغيير الاشتراك"
           onPress={openEditor}
-          disabled={loading || currentFee === null}
+          disabled={loading}
         />
         {error ? <AppText style={styles.error}>{error}</AppText> : null}
       </Screen>
@@ -175,6 +183,12 @@ const styles = StyleSheet.create({
     color: theme.colors.warning,
     fontSize: theme.typography.body,
     fontFamily: theme.typography.bold,
+    textAlign: 'auto',
+  },
+  noFee: {
+    color: theme.colors.muted,
+    fontSize: theme.typography.body,
+    fontFamily: theme.typography.fontFamily,
     textAlign: 'auto',
   },
   error: {

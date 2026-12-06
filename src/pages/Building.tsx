@@ -57,6 +57,12 @@ export default function BuildingScreen() {
   }, [load]);
 
   const save = async (confirmed = false) => {
+    // Rule A: the start month must be a valid month from January 2020 up to
+    // the current month - never older data, never a future cutoff.
+    if (startMonth < '2020-01' || startMonth > getCurrentMonth()) {
+      setError('اختر شهراً بين يناير 2020 والشهر الحالي.');
+      return;
+    }
     const changed = buildingName.trim() !== originalName || startMonth !== originalStartMonth;
     if (changed && !confirmed) {
       setConfirmVisible(true);
@@ -146,7 +152,7 @@ export default function BuildingScreen() {
           editable={!loading && !saving}
         />
         <AppText style={styles.label}>بداية تسجيل الاشتراكات</AppText>
-        <MonthPicker month={startMonth} onChange={setStartMonth} />
+        <MonthPicker month={startMonth} onChange={setStartMonth} minYear={2020} />
         {error ? <AppText style={styles.error}>{error}</AppText> : null}
       </AppBottomSheet>
       <ConfirmDialog

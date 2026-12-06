@@ -75,7 +75,7 @@ export default function ExpensesScreen() {
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [amount, setAmount] = useState('');
   const [expenseDate, setExpenseDate] = useState(localToday());
-  const [otherMonths, setOtherMonths] = useState<string[]>([]);
+  const [otherMonths, setOtherMonths] = useState<string[]>([getCurrentMonth()]);
   const [note, setNote] = useState('');
   const [specialId, setSpecialId] = useState<number | null>(null);
   const [savingOther, setSavingOther] = useState(false);
@@ -128,7 +128,7 @@ export default function ExpensesScreen() {
     setCategoryId(firstOtherCategory?.id ?? null);
     setAmount('');
     setExpenseDate(localToday());
-    setOtherMonths([]);
+    setOtherMonths([getCurrentMonth()]);
     setNote('');
     setSpecialId(null);
     setEditorVisible(true);

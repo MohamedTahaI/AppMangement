@@ -11,7 +11,7 @@ import { BigButton } from '@/components/ui/BigButton';
 import { Screen } from '@/components/ui/Screen';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { Section } from '@/components/ui/Section';
-import { formatDate } from '@/utils/format';
+import { formatDate, formatMoney } from '@/utils/format';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusChip } from '@/components/ui/StatusChip';
 import { MoneyText } from '@/components/ui/MoneyText';
@@ -104,11 +104,21 @@ export default function ApartmentAccountScreen() {
                 <Pressable
                   key={month.month}
                   accessibilityRole="button"
-                  accessibilityLabel={`${getMonthLabel(month.month)}: ${month.status === 'paid' ? 'مدفوع' : month.status === 'partial' ? 'جزئي' : 'لم يدفع'}`}
+                  accessibilityLabel={`${getMonthLabel(month.month)}: ${
+                    month.status === 'paid' ? 'دفع' : month.status === 'no_fee' ? 'لا توجد فاتورة سارية' : 'لم يدفع'
+                  }`}
                   onPress={() => navigate(`${routes.payment}?apartmentId=${id}&month=${encodeURIComponent(month.month)}`)}
-                  style={[styles.monthCell, month.status === 'paid' ? styles.paid : month.status === 'partial' ? styles.partial : month.due > 0 ? styles.unpaid : styles.notDue]}>
+                  style={[
+                    styles.monthCell,
+                    month.status === 'paid' ? styles.paid : month.status === 'no_fee' ? styles.notDue : styles.unpaid,
+                  ]}>
                   <AppText style={styles.monthText}>{month.month.slice(5, 7)}</AppText>
-                  {month.due > 0 ? <StatusChip status={month.status} /> : <AppText style={styles.notDueText}>—</AppText>}
+                  <StatusChip status={month.status} />
+                  {month.status === 'paid' ? (
+                    <AppText style={styles.monthAmount}>{`دفع ${formatMoney(month.paid)}`}</AppText>
+                  ) : month.status === 'unpaid' ? (
+                    <AppText style={styles.monthAmount}>{`الاستحقاق ${formatMoney(month.due)}`}</AppText>
+                  ) : null}
                 </Pressable>
               ))}
             </View>
@@ -158,7 +168,7 @@ const styles = StyleSheet.create({
   unpaid: { backgroundColor: theme.colors.unpaidBackground },
   notDue: { backgroundColor: theme.colors.background },
   monthText: { color: theme.colors.text, fontSize: theme.typography.small, fontFamily: theme.typography.bold },
-  notDueText: { color: theme.colors.muted, fontSize: theme.typography.body },
+  monthAmount: { color: theme.colors.secondaryText, fontSize: 12, fontFamily: theme.typography.medium, textAlign: 'center' },
   specialRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   specialInfo: { flex: 1, alignItems: 'flex-start', gap: theme.spacingScale.xs },
   historyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacingScale.xs },

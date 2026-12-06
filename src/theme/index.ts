@@ -25,6 +25,7 @@ export const theme = {
     paidBackground: '#DCFCE7',
     partialBackground: '#FEF3C7',
     unpaidBackground: '#FEE2E2',
+    neutralBackground: '#E2E8F0',
     overlay: '#0F172A80',
     white: '#FFFFFF',
     heroDecoration: '#FFFFFF16',

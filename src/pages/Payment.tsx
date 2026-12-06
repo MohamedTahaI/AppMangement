@@ -10,6 +10,7 @@ import { listApartmentPayments, softDeletePayment, type ApartmentPayment } from 
 import { listApartments, type Apartment } from '@/db/apartments';
 import {
   getApartmentMonthPreview,
+  getStartMonth,
   recordSplitPayment,
   splitAmountEqually,
   type ApartmentMonthPreview,
@@ -31,11 +32,11 @@ function localToday(): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-// The payment form accepts any year from START_YEAR up to MAX_YEAR: the
-// earlier-year arrow is disabled only at START_YEAR, the later-year arrow
-// only at MAX_YEAR (a sanity backstop, not tied to today's date).
-const START_YEAR = 2026;
-const MAX_YEAR = 2035;
+// The payment form has no upper year limit (rule E: the later-year arrow is
+// never disabled). The earlier-year arrow is disabled at the configured
+// start month's year, fetched once on load - a generic fallback is used
+// only until that loads.
+const FALLBACK_MIN_YEAR = 2020;
 
 /** Keeps digits and a single decimal point (a trailing "." while typing is allowed). */
 function sanitizeAmount(value: string): string {
@@ -56,37 +57,25 @@ interface MonthDisplay {
 }
 
 /**
- * Display-only mapping from a month's due/paid amounts to a status label -
- * does not touch the underlying due/paid/status computation in billing.ts.
- * due <= 0 means getDueForMonth found no invoice in effect for that month
- * (see getApartmentMonthPreview/fillYearMonths): such a month is never
- * blocked, so a payment can still land on it - "مسجل" if something was
- * paid, "لا توجد فاتورة سارية" (neutral grey, not an error) otherwise.
- * Never shows "مدفوع" when paid is 0. A surplus (paid > due) always shows
- * as "مع زيادة", even for a future month, since the overpaid amount is the
- * more useful fact to surface. formatMoney already appends "ج" - never
- * append a literal "ج" after it (that was this file's "ج ج" bug).
+ * Display-only mapping from a month's due/paid amounts to one of the four
+ * canonical statuses (rule D) - does not touch the underlying due/paid
+ * computation in billing.ts. paid > 0 always wins ("دفع X ج"), even for a
+ * future or no-fee month (an advance or no-fee payment is still "دفع").
+ * formatMoney already appends "ج" - never append a literal "ج" after it
+ * (that was this file's "ج ج" bug). No جزئي، مدفوع مع زيادة، مدفوع مقدماً،
+ * or مسجل anywhere - only دفع / لم يدفع / لا توجد فاتورة سارية / لم يُستحق بعد.
  */
 function monthDisplay(preview: ApartmentMonthPreview, todayMonth: string): MonthDisplay {
-  if (preview.due <= 0) {
-    if (preview.paid > 0) {
-      return { label: `مسجل ${formatMoney(preview.paid)}`, color: theme.colors.text };
-    }
-    return { label: 'لا توجد فاتورة سارية', color: theme.colors.muted };
-  }
-  if (preview.paid <= 0) {
-    return { label: 'لم يدفع', color: theme.colors.danger };
-  }
-  if (preview.paid < preview.due) {
-    return { label: `جزئي - المتبقي ${formatMoney(preview.due - preview.paid)}`, color: theme.colors.warning };
-  }
-  if (preview.paid > preview.due) {
-    return { label: `مدفوع مع زيادة ${formatMoney(preview.paid - preview.due)}`, color: theme.colors.success };
+  if (preview.paid > 0) {
+    return { label: `دفع ${formatMoney(preview.paid)}`, color: theme.colors.success };
   }
   if (preview.month > todayMonth) {
-    return { label: 'مدفوع مقدماً', color: theme.colors.success };
+    return { label: 'لم يُستحق بعد', color: theme.colors.muted };
   }
-  return { label: 'مدفوع', color: theme.colors.success };
+  if (preview.due <= 0) {
+    return { label: 'لا توجد فاتورة سارية', color: theme.colors.muted };
+  }
+  return { label: 'لم يدفع', color: theme.colors.danger };
 }
 
 /**
@@ -110,11 +99,22 @@ export default function PaymentScreen() {
   const apartmentId = Number(searchParams.get('apartmentId'));
   const initialMonth = searchParams.get('month') ?? localToday().slice(0, 7);
   const [apartment, setApartment] = useState<Apartment | null>(null);
+  const [minYear, setMinYear] = useState(FALLBACK_MIN_YEAR);
   const [year, setYear] = useState(() => {
     const routeYear = Number(initialMonth.slice(0, 4));
-    return Number.isInteger(routeYear) && routeYear >= START_YEAR ? routeYear : START_YEAR;
+    return Number.isInteger(routeYear) && routeYear >= FALLBACK_MIN_YEAR ? routeYear : FALLBACK_MIN_YEAR;
   });
   const todayMonth = localToday().slice(0, 7);
+
+  useEffect(() => {
+    void getStartMonth().then((startMonth) => {
+      const startYear = Number(startMonth.slice(0, 4));
+      if (Number.isInteger(startYear)) {
+        setMinYear(startYear);
+        setYear((current) => Math.max(current, startYear));
+      }
+    });
+  }, []);
   const [months, setMonths] = useState<ApartmentMonthPreview[]>([]);
   const [selectedMonths, setSelectedMonths] = useState<string[]>([initialMonth]);
   const initialAmount = Number(searchParams.get('amount'));
@@ -201,7 +201,7 @@ export default function PaymentScreen() {
 
   const changeYear = (delta: number) => {
     const nextYear = year + delta;
-    if (nextYear < START_YEAR || nextYear > MAX_YEAR) return;
+    if (nextYear < minYear) return;
     setSelectedMonths([]);
     setAmount('');
     setYear(nextYear);
@@ -209,24 +209,18 @@ export default function PaymentScreen() {
 
   // Split preview: the entered total divided equally across the selected
   // months (splitAmountEqually - same helper recordSplitPayment uses, so the
-  // preview always matches what gets saved), each shown against its own due.
+  // preview always matches what gets saved). Every line is a payment about
+  // to be recorded, so it always reads "... — دفع" (rule H), regardless of
+  // how the share compares to that month's own due.
   const allocation = useMemo(() => {
     const parsed = Number(amount);
     const total = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
     const selectedPreviews = months.filter((preview) => selectedMonths.includes(preview.month));
     if (total <= 0 || selectedPreviews.length === 0) {
-      return { rows: [] as { month: string; share: number; result: string }[], total: 0 };
+      return { rows: [] as { month: string; share: number }[], total: 0 };
     }
     const shares = splitAmountEqually(total, selectedPreviews.length);
-    const rows = selectedPreviews.map((preview, index) => {
-      const share = shares[index];
-      let result: string;
-      if (preview.due <= 0) result = `مسجل ${formatMoney(share)}`;
-      else if (share < preview.due) result = `جزئي - المتبقي ${formatMoney(preview.due - share)}`;
-      else if (share > preview.due) result = `زيادة ${formatMoney(share - preview.due)}`;
-      else result = 'مدفوع';
-      return { month: preview.month, share, result };
-    });
+    const rows = selectedPreviews.map((preview, index) => ({ month: preview.month, share: shares[index] }));
     return { rows, total: shares.reduce((sum, value) => sum + value, 0) };
   }, [amount, months, selectedMonths]);
 
@@ -308,21 +302,19 @@ export default function PaymentScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="السنة السابقة"
-              accessibilityState={{ disabled: year <= START_YEAR }}
-              disabled={year <= START_YEAR}
+              accessibilityState={{ disabled: year <= minYear }}
+              disabled={year <= minYear}
               onPress={() => changeYear(-1)}
-              style={[styles.yearArrow, year <= START_YEAR && styles.yearArrowDisabled]}>
-              <MaterialIcons name="chevron-right" size={theme.sizes.iconLarge} color={year <= START_YEAR ? theme.colors.muted : theme.colors.primary} />
+              style={[styles.yearArrow, year <= minYear && styles.yearArrowDisabled]}>
+              <MaterialIcons name="chevron-right" size={theme.sizes.iconLarge} color={year <= minYear ? theme.colors.muted : theme.colors.primary} />
             </Pressable>
             <AppText style={styles.yearText}>{year}</AppText>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="السنة التالية"
-              accessibilityState={{ disabled: year >= MAX_YEAR }}
-              disabled={year >= MAX_YEAR}
               onPress={() => changeYear(1)}
-              style={[styles.yearArrow, year >= MAX_YEAR && styles.yearArrowDisabled]}>
-              <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={year >= MAX_YEAR ? theme.colors.muted : theme.colors.primary} />
+              style={styles.yearArrow}>
+              <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={theme.colors.primary} />
             </Pressable>
           </Card>
           <SectionHeader title="اختر شهراً أو أكثر" />
@@ -361,7 +353,7 @@ export default function PaymentScreen() {
               <AppText style={styles.previewTitle}>توزيع المبلغ على الشهور المختارة</AppText>
               {allocation.rows.map((row) => (
                 <AppText key={row.month} style={styles.previewLine}>
-                  {getMonthLabel(row.month)}: {formatMoney(row.share)} — {row.result}
+                  {getMonthLabel(row.month)}: {formatMoney(row.share)} — دفع
                 </AppText>
               ))}
               <AppText style={styles.previewTotal}>الإجمالي: {formatMoney(allocation.total)}</AppText>

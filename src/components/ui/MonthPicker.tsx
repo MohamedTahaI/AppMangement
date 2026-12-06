@@ -26,13 +26,6 @@ export function getCurrentMonth(): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
 
-// The building can take advance payments for future months (see
-// services/billing.ts recordAdvancePayment), so every screen using this
-// picker must be able to navigate forward to see them - this is only a
-// sanity backstop, not tied to today's date.
-const MAX_MONTH = '2035-12';
-const MAX_YEAR = 2035;
-
 export function getMonthLabel(month: string): string {
   const [yearText, monthText] = month.split('-');
   const index = Number(monthText) - 1;
@@ -50,18 +43,15 @@ export interface MonthPickerProps {
   month: string;
   onChange: (month: string) => void;
   minYear?: number;
-  maxYear?: number;
 }
 
 export function MonthPicker({
   month,
   onChange,
   minYear = 2000,
-  maxYear = MAX_YEAR,
 }: MonthPickerProps) {
   const [pickerVisible, setPickerVisible] = useState(false);
   const [year, setYear] = useState(Number(month.slice(0, 4)));
-  const nextMonthDisabled = month >= MAX_MONTH;
   const chooseMonth = (monthNumber: number) => {
     onChange(`${year}-${String(monthNumber).padStart(2, '0')}`);
     setPickerVisible(false);
@@ -90,11 +80,9 @@ export function MonthPicker({
         <Pressable
           accessibilityLabel="الشهر التالي"
           accessibilityRole="button"
-          accessibilityState={{ disabled: nextMonthDisabled }}
-          disabled={nextMonthDisabled}
           onPress={() => onChange(shift(month, 1))}
-          style={[styles.arrow, nextMonthDisabled && styles.arrowDisabled]}>
-          <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={nextMonthDisabled ? theme.colors.muted : theme.colors.primary} />
+          style={styles.arrow}>
+          <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={theme.colors.primary} />
         </Pressable>
       </View>
       <AppBottomSheet
@@ -114,11 +102,9 @@ export function MonthPicker({
           <AppText style={styles.year}>{year}</AppText>
           <Pressable
             accessibilityRole="button"
-            accessibilityState={{ disabled: year >= maxYear }}
-            disabled={year >= maxYear}
-            onPress={() => setYear((value) => Math.min(maxYear, value + 1))}
-            style={[styles.arrow, year >= maxYear && styles.arrowDisabled]}>
-            <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={year >= maxYear ? theme.colors.muted : theme.colors.primary} />
+            onPress={() => setYear((value) => value + 1)}
+            style={styles.arrow}>
+            <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={theme.colors.primary} />
           </Pressable>
         </View>
         <View style={styles.monthGrid}>

@@ -15,11 +15,10 @@ const MONTH_NAMES = [
 export interface MonthGridPickerProps {
   /** 'single' keeps at most one month selected; 'multi' allows several. */
   mode: 'single' | 'multi';
-  /** Selected months, as 'YYYY-MM'. Empty by default — this component never pre-selects one. */
+  /** Selected months, as 'YYYY-MM'. */
   value: string[];
   onChange: (months: string[]) => void;
   minYear?: number;
-  maxYear?: number;
 }
 
 function monthNameOnly(month: string): string {
@@ -27,15 +26,16 @@ function monthNameOnly(month: string): string {
   return MONTH_NAMES[index] ?? month;
 }
 
-export function MonthGridPicker({ mode, value, onChange, minYear = 2026, maxYear = 2035 }: MonthGridPickerProps) {
+// No upper year limit (rule E): the forward arrow is never disabled.
+export function MonthGridPicker({ mode, value, onChange, minYear = 2020 }: MonthGridPickerProps) {
   const [year, setYear] = useState(() => {
     const fromValue = value[0] ? Number(value[0].slice(0, 4)) : NaN;
-    return Number.isInteger(fromValue) && fromValue >= minYear && fromValue <= maxYear ? fromValue : minYear;
+    return Number.isInteger(fromValue) && fromValue >= minYear ? fromValue : Math.max(minYear, new Date().getFullYear());
   });
 
   const changeYear = (delta: number) => {
     const nextYear = year + delta;
-    if (nextYear < minYear || nextYear > maxYear) return;
+    if (nextYear < minYear) return;
     setYear(nextYear);
   };
 
@@ -68,11 +68,9 @@ export function MonthGridPicker({ mode, value, onChange, minYear = 2026, maxYear
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="السنة التالية"
-          accessibilityState={{ disabled: year >= maxYear }}
-          disabled={year >= maxYear}
           onPress={() => changeYear(1)}
-          style={[styles.yearArrow, year >= maxYear && styles.yearArrowDisabled]}>
-          <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={year >= maxYear ? theme.colors.muted : theme.colors.primary} />
+          style={styles.yearArrow}>
+          <MaterialIcons name="chevron-left" size={theme.sizes.iconLarge} color={theme.colors.primary} />
         </Pressable>
       </Card>
       <View className="month-picker-grid" style={styles.grid}>

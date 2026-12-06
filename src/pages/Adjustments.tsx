@@ -12,7 +12,7 @@ import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { FormField } from '@/components/ui/FormField';
 import { MonthGridPicker } from '@/components/ui/MonthGridPicker';
-import { getMonthLabel } from '@/components/ui/MonthPicker';
+import { getCurrentMonth, getMonthLabel } from '@/components/ui/MonthPicker';
 import { RowAction } from '@/components/ui/RowAction';
 import { Screen } from '@/components/ui/Screen';
 import { ScreenTitle } from '@/components/ui/ScreenTitle';
@@ -35,7 +35,7 @@ export default function AdjustmentsScreen() {
   const [type, setType] = useState<AdjustmentType>('increase');
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
-  const [months, setMonths] = useState<string[]>([]);
+  const [months, setMonths] = useState<string[]>([getCurrentMonth()]);
   const [items, setItems] = useState<Adjustment[]>([]);
   const [collected, setCollected] = useState(0);
   const [netAdjustments, setNetAdjustments] = useState(0);
@@ -107,7 +107,7 @@ export default function AdjustmentsScreen() {
       setConfirmAdd(false);
       setAmount('');
       setReason('');
-      setMonths([]);
+      setMonths([getCurrentMonth()]);
       setNotice('تم حفظ تعديل الرصيد.');
       await load();
     } catch (saveError) {

@@ -1,6 +1,6 @@
 import { openDatabaseAsync, type SQLiteDatabase } from './sqlClient';
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 3;
 
 const INITIAL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS apartments (
@@ -95,75 +95,6 @@ const INITIAL_SCHEMA = `
   );
 `;
 
-// Historical monthly ledger (opening/collection/expenses/unknown deduction/
-// closing-per-paper) used by the staging-seed building-ledger feature. Kept
-// as its own tables, independent of the live monthly-fee billing engine
-// above, since the two track different things (the ledger is a record of
-// the paper bookkeeping; billing is the live per-apartment fee system).
-const LEDGER_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS ledger_months (
-    month INTEGER PRIMARY KEY CHECK (month BETWEEN 1 AND 12),
-    opening REAL,
-    collection REAL,
-    expenses_total REAL,
-    unknown_deduction REAL,
-    closing_paper REAL,
-    note TEXT NOT NULL DEFAULT ''
-  );
-
-  CREATE TABLE IF NOT EXISTS ledger_expense_items (
-    month INTEGER PRIMARY KEY REFERENCES ledger_months(month),
-    guard_salary REAL,
-    garbage REAL,
-    cleaning REAL,
-    electricity REAL,
-    water REAL,
-    maintenance REAL,
-    other REAL,
-    other_note TEXT NOT NULL DEFAULT ''
-  );
-
-  CREATE TABLE IF NOT EXISTS ledger_collections (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    month INTEGER NOT NULL REFERENCES ledger_months(month),
-    apartment_label TEXT,
-    amount REAL,
-    note TEXT NOT NULL DEFAULT '',
-    is_lump_sum INTEGER NOT NULL DEFAULT 0 CHECK (is_lump_sum IN (0, 1))
-  );
-`;
-
-// Always re-verified directly (never inferred from user_version alone) -
-// see ensureSpecialCollectionsPeriodColumn above for why.
-async function ensureLedgerTables(db: SQLiteDatabase): Promise<void> {
-  await db.execAsync(LEDGER_SCHEMA);
-}
-
-const LEDGER_APARTMENT_NUMBERS = [
-  '101', '102', '103', '104',
-  '201', '202', '203', '204',
-  '301', '302', '303', '304',
-  '401', '402', '403', '404',
-  '501', '502', '503', '504',
-];
-
-// Adds any of the 20 historical-ledger apartment numbers that are missing
-// from the real apartments table, without touching ones already there (so
-// an apartment number that already exists keeps its real owner name and
-// active status). Runs on every startup, independent of whether the
-// ledger's own month/collection data has been seeded yet, so the ledger's
-// per-apartment collection view always has a matching apartment row to
-// group each entry under instead of falling back to "other entries".
-async function ensureLedgerApartments(db: SQLiteDatabase): Promise<void> {
-  const table = await db.getFirstAsync<{ name: string }>(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'apartments'",
-  );
-  if (!table) return;
-  for (const number of LEDGER_APARTMENT_NUMBERS) {
-    await db.runAsync('INSERT OR IGNORE INTO apartments (number, owner_name) VALUES (?, ?)', number, '');
-  }
-}
-
 const DEFAULT_CATEGORIES = [
   ['مرتب الحارس', 1],
   ['القمامة', 1],
@@ -210,8 +141,6 @@ async function migrate(db: SQLiteDatabase): Promise<void> {
     throw new Error(`Database version ${version} is newer than supported version ${SCHEMA_VERSION}.`);
   }
   await ensureSpecialCollectionsPeriodColumn(db);
-  await ensureLedgerTables(db);
-  await ensureLedgerApartments(db);
   if (version === SCHEMA_VERSION) return;
 
   await db.withTransactionAsync(async () => {

@@ -1,6 +1,6 @@
 import { getDatabase, markDirty } from '@/db/schema';
 
-export const BACKUP_FORMAT_VERSION = 4;
+export const BACKUP_FORMAT_VERSION = 3;
 
 const TABLES = {
   apartments: ['id', 'number', 'owner_name', 'active'],
@@ -22,19 +22,6 @@ const TABLES = {
     'created_at',
   ],
   settings: ['key', 'value'],
-  ledger_months: ['month', 'opening', 'collection', 'expenses_total', 'unknown_deduction', 'closing_paper', 'note'],
-  ledger_expense_items: [
-    'month',
-    'guard_salary',
-    'garbage',
-    'cleaning',
-    'electricity',
-    'water',
-    'maintenance',
-    'other',
-    'other_note',
-  ],
-  ledger_collections: ['id', 'month', 'apartment_label', 'amount', 'note', 'is_lump_sum'],
 } as const;
 
 type TableName = keyof typeof TABLES;
@@ -50,9 +37,6 @@ const TABLE_LABELS: Record<TableName, string> = {
   expenses: 'المصروفات',
   adjustments: 'تعديلات الرصيد',
   settings: 'الإعدادات',
-  ledger_months: 'الكشف الشهري التاريخي',
-  ledger_expense_items: 'بنود المصروفات التاريخية',
-  ledger_collections: 'قيود التحصيل التاريخية',
 };
 
 export interface DatabaseBackup {
@@ -107,11 +91,6 @@ export function validateDatabaseBackup(value: unknown): DatabaseBackup {
         ? row.period
         : String(row.date ?? '').slice(0, 7),
     })),
-    // Backups from before the historical ledger (format < 4) carry none of
-    // these rows - restoring one simply leaves the ledger empty.
-    ledger_months: sourceTables.ledger_months ?? [],
-    ledger_expense_items: sourceTables.ledger_expense_items ?? [],
-    ledger_collections: sourceTables.ledger_collections ?? [],
   };
   for (const table of Object.keys(TABLES) as TableName[]) {
     const rows = normalizedTables[table];
@@ -163,9 +142,6 @@ export async function restoreDatabaseBackup(value: unknown): Promise<void> {
     'special_collections',
     'expense_categories',
     'settings',
-    'ledger_collections',
-    'ledger_expense_items',
-    'ledger_months',
   ];
   const insertionOrder: TableName[] = [
     'apartments',
@@ -177,9 +153,6 @@ export async function restoreDatabaseBackup(value: unknown): Promise<void> {
     'expenses',
     'adjustments',
     'settings',
-    'ledger_months',
-    'ledger_expense_items',
-    'ledger_collections',
   ];
 
   await db.withTransactionAsync(async () => {

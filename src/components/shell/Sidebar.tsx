@@ -38,7 +38,6 @@ const GROUPS: { title: string; links: SidebarLink[] }[] = [
     links: [
       { label: 'كشف الشهر', icon: 'summarize', route: routes.monthStatement },
       { label: 'سجل العمليات', icon: 'history', route: routes.ledger },
-      { label: 'الكشف التاريخي', icon: 'inventory', route: routes.ledgerHistory },
     ],
   },
   {

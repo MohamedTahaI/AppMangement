@@ -110,6 +110,28 @@ function currentMonth(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
+/**
+ * Adds special_collections.period if it is missing, independently of the
+ * recorded schema version. A real database was seen in the field reporting
+ * user_version = 3 ("no such column: s.period" everywhere) while this
+ * column never actually survived its first migration - so its presence is
+ * always re-checked directly here, never inferred from the version number
+ * alone. Safe to call on every startup: a no-op once the column exists.
+ */
+async function ensureSpecialCollectionsPeriodColumn(db: SQLiteDatabase): Promise<void> {
+  const table = await db.getFirstAsync<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'special_collections'",
+  );
+  if (!table) return; // not created yet - INITIAL_SCHEMA below creates it with the column already present
+  const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(special_collections)');
+  if (columns.some((column) => column.name === 'period')) return;
+  await db.execAsync("ALTER TABLE special_collections ADD COLUMN period TEXT NOT NULL DEFAULT ''");
+  await db.runAsync(
+    "UPDATE special_collections SET period = substr(date, 1, 7) WHERE period = '' OR period IS NULL",
+  );
+  await markDirty(db);
+}
+
 async function migrate(db: SQLiteDatabase): Promise<void> {
   await db.execAsync('PRAGMA foreign_keys = ON');
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
@@ -118,19 +140,11 @@ async function migrate(db: SQLiteDatabase): Promise<void> {
   if (version > SCHEMA_VERSION) {
     throw new Error(`Database version ${version} is newer than supported version ${SCHEMA_VERSION}.`);
   }
+  await ensureSpecialCollectionsPeriodColumn(db);
   if (version === SCHEMA_VERSION) return;
 
   await db.withTransactionAsync(async () => {
     await db.execAsync(INITIAL_SCHEMA);
-    if (version < 3) {
-      const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(special_collections)');
-      if (!columns.some((column) => column.name === 'period')) {
-        await db.execAsync("ALTER TABLE special_collections ADD COLUMN period TEXT NOT NULL DEFAULT ''");
-      }
-      await db.runAsync(
-        "UPDATE special_collections SET period = substr(date, 1, 7) WHERE period = '' OR period IS NULL",
-      );
-    }
     for (const [name, isFixed] of DEFAULT_CATEGORIES) {
       await db.runAsync(
         'INSERT OR IGNORE INTO expense_categories (name, is_fixed) VALUES (?, ?)',

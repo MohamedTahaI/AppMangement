@@ -1,6 +1,6 @@
 import { openDatabaseAsync, type SQLiteDatabase } from './sqlClient';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const INITIAL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS apartments (
@@ -21,6 +21,7 @@ const INITIAL_SCHEMA = `
     title TEXT NOT NULL,
     amount_per_apartment REAL NOT NULL CHECK (amount_per_apartment >= 0),
     date TEXT NOT NULL,
+    period TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
   );
@@ -121,6 +122,15 @@ async function migrate(db: SQLiteDatabase): Promise<void> {
 
   await db.withTransactionAsync(async () => {
     await db.execAsync(INITIAL_SCHEMA);
+    if (version < 3) {
+      const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(special_collections)');
+      if (!columns.some((column) => column.name === 'period')) {
+        await db.execAsync("ALTER TABLE special_collections ADD COLUMN period TEXT NOT NULL DEFAULT ''");
+      }
+      await db.runAsync(
+        "UPDATE special_collections SET period = substr(date, 1, 7) WHERE period = '' OR period IS NULL",
+      );
+    }
     for (const [name, isFixed] of DEFAULT_CATEGORIES) {
       await db.runAsync(
         'INSERT OR IGNORE INTO expense_categories (name, is_fixed) VALUES (?, ?)',

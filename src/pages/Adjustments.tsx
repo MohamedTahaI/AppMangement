@@ -11,6 +11,8 @@ import { BackButton } from '@/components/ui/BackButton';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { FormField } from '@/components/ui/FormField';
+import { MonthGridPicker } from '@/components/ui/MonthGridPicker';
+import { getMonthLabel } from '@/components/ui/MonthPicker';
 import { RowAction } from '@/components/ui/RowAction';
 import { Screen } from '@/components/ui/Screen';
 import { ScreenTitle } from '@/components/ui/ScreenTitle';
@@ -33,7 +35,7 @@ export default function AdjustmentsScreen() {
   const [type, setType] = useState<AdjustmentType>('increase');
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
-  const [date, setDate] = useState(today());
+  const [months, setMonths] = useState<string[]>([]);
   const [items, setItems] = useState<Adjustment[]>([]);
   const [collected, setCollected] = useState(0);
   const [netAdjustments, setNetAdjustments] = useState(0);
@@ -68,22 +70,23 @@ export default function AdjustmentsScreen() {
     void load();
   }, [load]);
 
-  const prepareAdd = () => {
+  const missingReason = (): string | null => {
+    if (months.length === 0) return 'اختار الشهر أولاً';
     const parsedAmount = Number(amount.replaceAll(',', ''));
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      setError('أدخل مبلغاً أكبر من صفر.');
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return 'اكتب مبلغاً أكبر من صفر';
+    if (reason.trim().length < 3) return 'اكتب سبباً من 3 أحرف على الأقل';
+    return null;
+  };
+
+  const prepareAdd = () => {
+    const blocking = missingReason();
+    if (blocking) {
+      setError(blocking === 'اختار الشهر أولاً' ? 'اختر الشهر الذي يُحسب فيه التعديل.' : blocking);
       return;
     }
-    if (reason.trim().length < 3) {
-      setError('سبب تعديل الرصيد مطلوب (3 أحرف على الأقل).');
-      return;
-    }
+    const parsedAmount = Number(amount.replaceAll(',', ''));
     if (type === 'decrease' && parsedAmount > collected + netAdjustments) {
       setError('لا يمكن أن يجعل هذا النقص إجمالي التحصيل أقل من صفر.');
-      return;
-    }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      setError('اكتب التاريخ بصيغة سنة-شهر-يوم، مثل 2026-03-15.');
       return;
     }
     setError(null);
@@ -98,11 +101,13 @@ export default function AdjustmentsScreen() {
         type,
         amount: Number(amount.replaceAll(',', '')),
         reason,
-        adjustmentDate: date,
+        adjustmentDate: today(),
+        month: months[0],
       });
       setConfirmAdd(false);
       setAmount('');
       setReason('');
+      setMonths([]);
       setNotice('تم حفظ تعديل الرصيد.');
       await load();
     } catch (saveError) {
@@ -171,13 +176,8 @@ export default function AdjustmentsScreen() {
             placeholder="اكتب سبب تعديل الرصيد"
             maxLength={300}
           />
-          <FormField
-            label="التاريخ (سنة-شهر-يوم)"
-            value={date}
-            onChangeText={setDate}
-            placeholder="2026-03-15"
-            maxLength={10}
-          />
+          <AppText style={styles.fieldLabel}>الشهر</AppText>
+          <MonthGridPicker mode="single" value={months} onChange={setMonths} />
           {type === 'decrease' ? (
             <AppText style={styles.warning}>
               لا يمكن أن يجعل هذا النقص إجمالي التحصيل أقل من صفر.
@@ -190,11 +190,14 @@ export default function AdjustmentsScreen() {
               suffix=" ج"
               size={theme.sizes.icon}
             />
+            {months[0] ? (
+              <AppText style={styles.itemDetail}>سيُحسب في {getMonthLabel(months[0])}</AppText>
+            ) : null}
           </Card>
-          {reason.trim().length < 3 ? <AppText style={styles.hint}>اكتب سبباً من 3 أحرف على الأقل لتفعيل الحفظ.</AppText> : null}
+          {missingReason() ? <AppText style={styles.hint}>{missingReason()}</AppText> : null}
           <BigButton
             title={busy ? 'جارٍ الحفظ...' : 'حفظ تعديل الرصيد'}
-            disabled={busy || reason.trim().length < 3}
+            disabled={busy || missingReason() !== null}
             onPress={prepareAdd}
           />
         </Card>
@@ -307,6 +310,7 @@ const styles = StyleSheet.create({
   hint: { color: theme.colors.secondaryText, fontSize: theme.typography.small, textAlign: 'auto' },
   sectionTitle: { color: theme.colors.text, fontSize: theme.typography.heading, fontFamily: theme.typography.extraBold, textAlign: 'auto' },
   warning: { color: theme.colors.warning, fontSize: theme.typography.body, textAlign: 'auto' },
+  fieldLabel: { width: '100%', color: theme.colors.text, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'auto' },
   error: { color: theme.colors.danger, fontSize: theme.typography.body, textAlign: 'auto' },
   success: { color: theme.colors.success, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'auto' },
   empty: { color: theme.colors.secondaryText, fontSize: theme.typography.body, textAlign: 'auto' },

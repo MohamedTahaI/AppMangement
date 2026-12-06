@@ -88,7 +88,7 @@ export default function MonthStatementScreen() {
       setApartments(apartmentRows);
       setExpenses(monthExpenses);
       setCategories(categoryRows);
-      setSpecials(specialRows);
+      setSpecials(specialRows.filter((special) => special.period === month));
       setPayments(paymentRows);
       setAdjustments(adjustmentRows);
       setError(null);

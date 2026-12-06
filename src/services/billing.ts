@@ -572,22 +572,25 @@ export async function createSpecialCollection(values: {
   title: string;
   amountPerApartment: number;
   date: string;
+  period: string;
   note?: string;
 }): Promise<number> {
   if (!values.title.trim()) throw new Error('Special collection title is required.');
   if (!Number.isFinite(values.amountPerApartment) || values.amountPerApartment < 0) {
     throw new Error('Special collection amount must be zero or more.');
   }
+  assertMonth(values.period);
 
   const db = await getDatabase();
   let collectionId = 0;
   await db.withTransactionAsync(async () => {
     const collection = await db.runAsync(
-      `INSERT INTO special_collections (title, amount_per_apartment, date, note)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO special_collections (title, amount_per_apartment, date, period, note)
+       VALUES (?, ?, ?, ?, ?)`,
       values.title.trim(),
       values.amountPerApartment,
       values.date,
+      values.period,
       values.note ?? '',
     );
     collectionId = collection.lastInsertRowId;

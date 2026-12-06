@@ -136,7 +136,7 @@ export default function HomeScreen() {
       const monthlyPaid = rows.reduce((sum, row) => sum + row.summary.paid, 0);
       const remainingForMonth = Math.max(0, (dueForMonth ?? 0) * apartments.length - monthlyPaid);
       const monthSpecials = allSpecials.filter(
-        (item) => item.active === 1 && item.date.slice(0, 7) === month,
+        (item) => item.active === 1 && item.period === month,
       );
       setBannerCooldown(
         dismissedAt ? Date.now() - Date.parse(dismissedAt) < 24 * 60 * 60 * 1000 : false,

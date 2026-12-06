@@ -1,11 +1,11 @@
 import { getDatabase, markDirty } from '@/db/schema';
 
-export const BACKUP_FORMAT_VERSION = 2;
+export const BACKUP_FORMAT_VERSION = 3;
 
 const TABLES = {
   apartments: ['id', 'number', 'owner_name', 'active'],
   fee_rates: ['id', 'effective_from', 'amount'],
-  special_collections: ['id', 'title', 'amount_per_apartment', 'date', 'note', 'active'],
+  special_collections: ['id', 'title', 'amount_per_apartment', 'date', 'period', 'note', 'active'],
   expense_categories: ['id', 'name', 'is_fixed', 'active'],
   charges: ['id', 'apartment_id', 'type', 'month', 'special_id', 'amount_due'],
   payments: ['id', 'charge_id', 'amount', 'paid_date', 'note', 'deleted', 'created_at'],
@@ -69,7 +69,7 @@ export function validateDatabaseBackup(value: unknown): DatabaseBackup {
   if (backup.formatVersion > BACKUP_FORMAT_VERSION) {
     throw new Error('نسخة الملف أحدث من التطبيق.');
   }
-  if (backup.formatVersion !== 1 && backup.formatVersion !== BACKUP_FORMAT_VERSION) {
+  if (!Number.isInteger(backup.formatVersion) || backup.formatVersion < 1) {
     throw new Error('إصدار نسخة الملف غير مدعوم من التطبيق.');
   }
   if (typeof backup.createdAt !== 'string' || Number.isNaN(Date.parse(backup.createdAt))) {
@@ -80,7 +80,18 @@ export function validateDatabaseBackup(value: unknown): DatabaseBackup {
   }
 
   const sourceTables = backup.tables as Partial<Record<TableName, BackupRow[]>>;
-  const normalizedTables = { ...sourceTables, adjustments: sourceTables.adjustments ?? [] };
+  const normalizedTables = {
+    ...sourceTables,
+    adjustments: sourceTables.adjustments ?? [],
+    // Backups from before the "period" field (format < 3) lack it on special_collections;
+    // give each row the month of its own date, same rule as the live-database migration.
+    special_collections: (sourceTables.special_collections ?? []).map((row) => ({
+      ...row,
+      period: typeof row.period === 'string' && row.period
+        ? row.period
+        : String(row.date ?? '').slice(0, 7),
+    })),
+  };
   for (const table of Object.keys(TABLES) as TableName[]) {
     const rows = normalizedTables[table];
     const tableLabel = TABLE_LABELS[table];

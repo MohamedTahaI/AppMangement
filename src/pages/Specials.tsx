@@ -16,6 +16,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { FormField } from '@/components/ui/FormField';
 import { FilterBar } from '@/components/ui/FilterBar';
+import { MonthGridPicker } from '@/components/ui/MonthGridPicker';
 import { getCurrentMonth } from '@/components/ui/MonthPicker';
 import { MoneyText } from '@/components/ui/MoneyText';
 import { Screen } from '@/components/ui/Screen';
@@ -43,7 +44,7 @@ export default function SpecialsScreen() {
   const [createVisible, setCreateVisible] = useState(false);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(localToday());
+  const [months, setMonths] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [pendingClose, setPendingClose] = useState<SpecialCollectionSummary | null>(null);
 
@@ -79,17 +80,21 @@ export default function SpecialsScreen() {
   const visibleCollections = collections
     .filter((collection) => collectionFilter === 'closed'
       ? collection.active === 0
-      : collection.active === 1 && (collectionFilter === 'all' || collection.date.startsWith(getCurrentMonth())))
+      : collection.active === 1 && (collectionFilter === 'all' || collection.period === getCurrentMonth()))
     .filter((collection) => `${collection.title} ${collection.note}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
 
-  const create = async () => {
+  const missingReason = (): string | null => {
+    if (!title.trim()) return 'اكتب اسم التحصيل الخاص';
     const parsedAmount = Number(amount);
-    if (!title.trim()) {
-      setError('اكتب اسم التحصيل الخاص.');
-      return;
-    }
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
-      setError('اكتب مبلغاً صحيحاً لكل شقة.');
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) return 'اكتب مبلغاً صحيحاً لكل شقة';
+    if (months.length === 0) return 'اختر الشهر أولاً';
+    return null;
+  };
+
+  const create = async () => {
+    const blocking = missingReason();
+    if (blocking) {
+      setError(blocking);
       return;
     }
     setSaving(true);
@@ -97,14 +102,15 @@ export default function SpecialsScreen() {
     try {
       const id = await createSpecialCollection({
         title,
-        amountPerApartment: parsedAmount,
-        date,
+        amountPerApartment: Number(amount),
+        date: localToday(),
+        period: months[0],
         note: note.trim(),
       });
       setCreateVisible(false);
       setTitle('');
       setAmount('');
-      setDate(localToday());
+      setMonths([]);
       setNote('');
       setNotice('تم إنشاء التحصيل الخاص للشقق النشطة.');
       await load();
@@ -231,10 +237,10 @@ export default function SpecialsScreen() {
         maxWidth={720}
         isDirty={title.trim() !== '' || amount.trim() !== '' || note.trim() !== ''}
         onClose={() => setCreateVisible(false)}
-        onConfirm={saving ? undefined : () => void create()}
+        onConfirm={saving || missingReason() !== null ? undefined : () => void create()}
         footer={
           <>
-            <BigButton title="إنشاء التحصيل" loading={saving} onPress={() => void create()} />
+            <BigButton title="إنشاء التحصيل" loading={saving} disabled={missingReason() !== null} onPress={() => void create()} />
             <BigButton
               title="إلغاء"
               variant="secondary"
@@ -245,9 +251,11 @@ export default function SpecialsScreen() {
         }>
         <FormField label="اسم التحصيل" value={title} onChangeText={setTitle} placeholder="مثال: صيانة المصعد" />
         <FormField label="المبلغ لكل شقة" value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="مثال: 500" />
-        <FormField label="التاريخ" value={date} onChangeText={setDate} placeholder="مثال: 2026-01-31" />
+        <AppText style={styles.filterGroupTitle}>الشهر</AppText>
+        <MonthGridPicker mode="single" value={months} onChange={setMonths} />
         <FormField label="ملاحظة (اختياري)" value={note} onChangeText={setNote} />
         {error ? <AppText style={styles.error}>{error}</AppText> : null}
+        {missingReason() ? <AppText style={styles.error}>{missingReason()}</AppText> : null}
       </AppBottomSheet>
 
       <ConfirmDialog

@@ -5,6 +5,7 @@ export interface SpecialCollectionSummary {
   title: string;
   amountPerApartment: number;
   date: string;
+  period: string;
   note: string;
   active: number;
   totalTarget: number;
@@ -29,7 +30,7 @@ export async function listSpecialCollectionSummaries(
   const db = await getDatabase();
   const rows = await db.getAllAsync<SpecialCollectionSummary>(
     `SELECT s.id, s.title, s.amount_per_apartment AS amountPerApartment,
-      s.date, s.note, s.active,
+      s.date, s.period, s.note, s.active,
       COALESCE((SELECT SUM(c.amount_due) FROM charges c
         WHERE c.special_id = s.id AND c.type = 'special'), 0) AS totalTarget,
       COALESCE((SELECT SUM(p.amount) FROM payments p

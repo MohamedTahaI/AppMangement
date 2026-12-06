@@ -20,6 +20,7 @@ export interface NewAdjustment {
   amount: number;
   reason: string;
   adjustmentDate: string;
+  month: string;
 }
 
 function validateDate(value: string): void {
@@ -33,6 +34,12 @@ function validateDate(value: string): void {
   }
 }
 
+function validateMonth(value: string): void {
+  if (!/^\d{4}-\d{2}$/.test(value)) {
+    throw new Error('اختر شهراً صحيحاً لتعديل الرصيد.');
+  }
+}
+
 export async function listAdjustments(): Promise<Adjustment[]> {
   const db = await getDatabase();
   return db.getAllAsync<Adjustment>(
@@ -43,6 +50,7 @@ export async function listAdjustments(): Promise<Adjustment[]> {
 export async function addAdjustment(values: NewAdjustment): Promise<number> {
   const reason = values.reason.trim();
   validateDate(values.adjustmentDate);
+  validateMonth(values.month);
   if (values.type !== 'increase' && values.type !== 'decrease') {
     throw new Error('نوع تعديل الرصيد غير صحيح.');
   }
@@ -74,7 +82,7 @@ export async function addAdjustment(values: NewAdjustment): Promise<number> {
       values.amount,
       reason,
       values.adjustmentDate,
-      values.adjustmentDate.slice(0, 7),
+      values.month,
     );
     adjustmentId = result.lastInsertRowId;
     await markDirty(db);

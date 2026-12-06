@@ -31,6 +31,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { FormField } from '@/components/ui/FormField';
 import { FilterBar } from '@/components/ui/FilterBar';
+import { MonthGridPicker } from '@/components/ui/MonthGridPicker';
 import { getCurrentMonth, getMonthLabel } from '@/components/ui/MonthPicker';
 import { RowAction } from '@/components/ui/RowAction';
 import { MonthTransition } from '@/components/ui/MonthTransition';
@@ -74,6 +75,7 @@ export default function ExpensesScreen() {
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [amount, setAmount] = useState('');
   const [expenseDate, setExpenseDate] = useState(localToday());
+  const [otherMonths, setOtherMonths] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [specialId, setSpecialId] = useState<number | null>(null);
   const [savingOther, setSavingOther] = useState(false);
@@ -126,6 +128,7 @@ export default function ExpensesScreen() {
     setCategoryId(firstOtherCategory?.id ?? null);
     setAmount('');
     setExpenseDate(localToday());
+    setOtherMonths([]);
     setNote('');
     setSpecialId(null);
     setEditorVisible(true);
@@ -150,6 +153,7 @@ export default function ExpensesScreen() {
     setCategoryId(expense.category_id);
     setAmount(String(expense.amount));
     setExpenseDate(expense.expense_date);
+    setOtherMonths([expense.month]);
     setNote(expense.note);
     setSpecialId(expense.special_id);
     setEditorVisible(true);
@@ -194,8 +198,7 @@ export default function ExpensesScreen() {
     }
   };
 
-  const saveOther = async (confirmed = false) => {
-    const parsedAmount = Number(amount);
+  const missingOtherReason = (): string | null => {
     if (
       categoryId === null
       || !categories.some(
@@ -204,11 +207,18 @@ export default function ExpensesScreen() {
           && ((item.is_fixed === 0 && item.active === 1) || editing?.category_id === item.id),
       )
     ) {
-      setError('اختر نوع المصروف.');
-      return;
+      return 'اختر نوع المصروف';
     }
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
-      setError('اكتب مبلغاً صحيحاً.');
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) return 'اكتب مبلغاً صحيحاً';
+    if (otherMonths.length === 0) return 'اختر الشهر أولاً';
+    return null;
+  };
+
+  const saveOther = async (confirmed = false) => {
+    const blocking = missingOtherReason();
+    if (blocking) {
+      setError(blocking === 'اختر الشهر أولاً' ? 'اختر الشهر الذي يخص هذا المصروف.' : blocking);
       return;
     }
     if (editing && !confirmed) {
@@ -219,10 +229,10 @@ export default function ExpensesScreen() {
     setError(null);
     try {
       const values = {
-        category_id: categoryId,
-        amount: parsedAmount,
-        expense_date: expenseDate,
-        month,
+        category_id: categoryId as number,
+        amount: Number(amount),
+        expense_date: editing ? expenseDate : localToday(),
+        month: otherMonths[0],
         note: note.trim(),
         special_id: specialId,
       };
@@ -479,13 +489,14 @@ export default function ExpensesScreen() {
         maxWidth={720}
         isDirty={amount.trim() !== '' || note.trim() !== ''}
         onClose={() => setEditorVisible(false)}
-        onConfirm={savingOther ? undefined : () => void saveOther()}
+        onConfirm={savingOther || missingOtherReason() !== null ? undefined : () => void saveOther()}
         footer={
           <>
             <BigButton
               title="حفظ المصروف"
               onPress={() => void saveOther()}
               loading={savingOther}
+              disabled={missingOtherReason() !== null}
             />
             <BigButton
               title="إلغاء"
@@ -520,8 +531,10 @@ export default function ExpensesScreen() {
             ))}
         </View>
         <FormField label="المبلغ" value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="أدخل المبلغ" />
-        <FormField label="تاريخ المصروف" value={expenseDate} onChangeText={setExpenseDate} />
+        <AppText style={styles.fieldLabel}>الشهر</AppText>
+        <MonthGridPicker mode="single" value={otherMonths} onChange={setOtherMonths} />
         <FormField label="ملاحظة (اختياري)" value={note} onChangeText={setNote} />
+        {missingOtherReason() ? <AppText style={styles.error}>{missingOtherReason()}</AppText> : null}
         <AppText style={styles.fieldLabel}>من أي تحصيل خاص؟ (اختياري)</AppText>
         <View style={styles.optionList}>
           {specials.length === 0 ? (

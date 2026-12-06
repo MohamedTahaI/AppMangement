@@ -1,6 +1,10 @@
 import { openDatabaseAsync, type SQLiteDatabase } from './sqlClient';
 
-const SCHEMA_VERSION = 3;
+// Stayed at 4 (not rolled back to 3): a real on-disk database already
+// reached user_version 4 during the reverted historical-ledger feature, and
+// the version check below rejects a database newer than SCHEMA_VERSION -
+// bumping this back down would make that database unreadable.
+const SCHEMA_VERSION = 4;
 
 const INITIAL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS apartments (

@@ -7,6 +7,7 @@ import { FormField } from '@/components/ui/FormField';
 import { AppShell } from '@/components/shell/AppShell';
 import { ErrorBoundary } from '@/components/shell/ErrorBoundary';
 import { initializeDatabase } from '@/db/schema';
+import { applyOwnerFactoryReset } from '@/db/ownerFactoryReset';
 import { isAppPinEnabled, verifyAppPin } from '@/services/appPin';
 import { ensureMonthlyCharges } from '@/services/billing';
 import { arabicErrorMessage } from '@/services/errors';
@@ -60,6 +61,9 @@ export function App() {
     void (async () => {
       try {
         await initializeDatabase();
+        // One-time, owner-requested wipe back to a blank project. Safe to
+        // leave in: it no-ops once already applied (see ownerFactoryReset.ts).
+        await applyOwnerFactoryReset();
         await ensureMonthlyCharges();
         if (!active) return;
         setPinLocked(await isAppPinEnabled());

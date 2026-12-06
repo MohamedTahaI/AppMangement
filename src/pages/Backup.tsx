@@ -180,6 +180,13 @@ export default function BackupScreen() {
     setErrorDetail(null);
     setNotice(null);
     try {
+      // Safety net: save the data about to be replaced to a dated file
+      // before touching it, so an unwanted restore is never unrecoverable.
+      const currentData = await createDatabaseBackup();
+      const dir = await window.desktopApi.fs.defaultExportDir();
+      const safetyPath = `${dir}/نسخة-قبل-الاستعادة-${currentData.createdAt.replace(/[:.]/g, '-')}.json`;
+      await window.desktopApi.fs.writeFile(safetyPath, new TextEncoder().encode(JSON.stringify(currentData, null, 2)));
+
       await restoreDatabaseBackup(pendingBackup);
       setPendingBackup(null);
       navigate(`${routes.home}?restored=${Date.now()}`, { replace: true });

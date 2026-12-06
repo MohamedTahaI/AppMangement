@@ -24,4 +24,5 @@ export const routes = {
   apartmentAccount: (id: number | string) => `/apartment-account/${id}`,
   monthStatement: '/month-statement',
   ledger: '/ledger',
+  ledgerHistory: '/ledger-history',
 } as const;

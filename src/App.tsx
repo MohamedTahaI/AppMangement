@@ -7,6 +7,7 @@ import { FormField } from '@/components/ui/FormField';
 import { AppShell } from '@/components/shell/AppShell';
 import { ErrorBoundary } from '@/components/shell/ErrorBoundary';
 import { initializeDatabase } from '@/db/schema';
+import { seedStagingLedgerData } from '@/db/ledgerSeed';
 import { isAppPinEnabled, verifyAppPin } from '@/services/appPin';
 import { ensureMonthlyCharges } from '@/services/billing';
 import { arabicErrorMessage } from '@/services/errors';
@@ -35,6 +36,7 @@ import ChooseApartment from '@/pages/ChooseApartment';
 import ApartmentAccount from '@/pages/ApartmentAccount';
 import MonthStatement from '@/pages/MonthStatement';
 import Ledger from '@/pages/Ledger';
+import LedgerHistory from '@/pages/LedgerHistory';
 
 export function App() {
   const [startupError, setStartupError] = useState<string | null>(null);
@@ -60,6 +62,8 @@ export function App() {
     void (async () => {
       try {
         await initializeDatabase();
+        // STAGING SEED - remove this call for a production build.
+        await seedStagingLedgerData();
         await ensureMonthlyCharges();
         if (!active) return;
         setPinLocked(await isAppPinEnabled());
@@ -165,6 +169,7 @@ export function App() {
           <Route path="/apartment-account/:id" element={<ApartmentAccount />} />
           <Route path={routes.monthStatement} element={<MonthStatement />} />
           <Route path={routes.ledger} element={<Ledger />} />
+          <Route path={routes.ledgerHistory} element={<LedgerHistory />} />
         </Routes>
       </AppShell>
     </ErrorBoundary>

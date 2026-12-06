@@ -26,7 +26,7 @@ import { StatusChip } from '@/components/ui/StatusChip';
 import { Toast } from '@/components/ui/Toast';
 import { arabicErrorMessage, errorDetails } from '@/services/errors';
 import { getSyncStatus, subscribeToSyncStatus, takeUnlinkedToast, type SyncStatus } from '@/services/sync';
-import { getDashboardTotals, getMonthlyApartmentRows, getUnpaidForMonth, type DashboardTotals, type MonthlyApartmentRow, type UnpaidCharge } from '@/services/billing';
+import { getBalanceThroughMonth, getDashboardTotals, getDueForMonth, getMonthlyApartmentRows, getUnpaidForMonth, type DashboardTotals, type MonthlyApartmentRow, type UnpaidCharge } from '@/services/billing';
 import { listSpecialCollectionSummaries, type SpecialCollectionSummary } from '@/services/specialCollections';
 import { getDatabase } from '@/db/schema';
 import { getSetting, setSetting } from '@/db/settings';
@@ -47,6 +47,8 @@ interface Activity {
 
 interface HomeData {
   totals: DashboardTotals;
+  balanceThroughMonth: number;
+  remainingForMonth: number;
   rows: MonthlyApartmentRow[];
   unpaid: UnpaidCharge[];
   specials: SpecialCollectionSummary[];
@@ -61,6 +63,8 @@ interface HomeData {
 
 const EMPTY: HomeData = {
   totals: { totalCollected: 0, totalAdjustments: 0, monthCollected: 0, monthAdjustments: 0, monthExpenses: 0, balance: 0 },
+  balanceThroughMonth: 0,
+  remainingForMonth: 0,
   rows: [],
   unpaid: [],
   specials: [],
@@ -115,8 +119,10 @@ export default function HomeScreen() {
   const load = useCallback(async (showSkeleton = true) => {
     if (showSkeleton) setLoading(true);
     try {
-      const [totals, rows, unpaid, allSpecials, apartments, rates, lastBackup, sheetUrl, dismissedAt, db] = await Promise.all([
+      const [totals, balanceThroughMonth, dueForMonth, rows, unpaid, allSpecials, apartments, rates, lastBackup, sheetUrl, dismissedAt, db] = await Promise.all([
         getDashboardTotals(month),
+        getBalanceThroughMonth(month),
+        getDueForMonth(month),
         getMonthlyApartmentRows(month),
         getUnpaidForMonth(month),
         listSpecialCollectionSummaries(),
@@ -127,6 +133,11 @@ export default function HomeScreen() {
         getSetting('sync_banner_dismissed_at'),
         getDatabase(),
       ]);
+      const monthlyPaid = rows.reduce((sum, row) => sum + row.summary.paid, 0);
+      const remainingForMonth = Math.max(0, (dueForMonth ?? 0) * apartments.length - monthlyPaid);
+      const monthSpecials = allSpecials.filter(
+        (item) => item.active === 1 && item.date.slice(0, 7) === month,
+      );
       setBannerCooldown(
         dismissedAt ? Date.now() - Date.parse(dismissedAt) < 24 * 60 * 60 * 1000 : false,
       );
@@ -177,9 +188,11 @@ export default function HomeScreen() {
       const backupDone = Boolean(lastBackup);
       setData({
         totals,
+        balanceThroughMonth,
+        remainingForMonth,
         rows,
         unpaid,
-        specials: allSpecials.filter((item) => item.active === 1),
+        specials: monthSpecials,
         activities,
         apartmentCount: apartments.length,
         hasData: apartments.length > 0 || (expenseCount?.count ?? 0) > 0 || (paymentCount?.count ?? 0) > 0,
@@ -300,6 +313,38 @@ export default function HomeScreen() {
           <AppText style={styles.syncPendingText}>{syncStatus.pendingCount} تغيير في انتظار الإرسال</AppText>
         </Pressable>
       ) : null}
+      {!loading && data.apartmentCount > 0 ? (
+        <StaggeredEntrance index={0}>
+          <GradientCard>
+            <View style={styles.heroBalanceRow}>
+              <AppText style={styles.heroBalanceLabel}>الرصيد الكلي</AppText>
+              <AnimatedNumber
+                value={data.totals.balance}
+                suffix=" ج"
+                suffixColor={theme.colors.onPrimary}
+                size={theme.typography.number}
+                style={styles.heroAmount}
+              />
+            </View>
+            <View style={styles.heroCollected}>
+              <AppText style={styles.heroCollectedLabel}>إجمالي التحصيل</AppText>
+              <MoneyText
+                amount={data.totals.totalCollected}
+                size={theme.typography.body}
+                currencyColor={theme.colors.heroMuted}
+                style={styles.heroCollectedAmount}
+              />
+            </View>
+            {data.totals.totalAdjustments !== 0 ? (
+              <Pressable onPress={() => navigate(routes.adjustments)} style={styles.heroAdjustment}>
+                <AppText style={styles.heroAdjustmentText}>
+                  منها تعديل الرصيد: {data.totals.totalAdjustments > 0 ? '+' : ''}{data.totals.totalAdjustments.toLocaleString('en-US')} ج
+                </AppText>
+              </Pressable>
+            ) : null}
+          </GradientCard>
+        </StaggeredEntrance>
+      ) : null}
       <MonthPicker month={month} onChange={setMonth} />
       <MonthTransition month={month}>
       {error ? (
@@ -349,51 +394,19 @@ export default function HomeScreen() {
       ) : null}
       {!loading && data.apartmentCount > 0 ? (
         <View style={styles.homeSections}>
-          <View style={styles.heroStatsGroup}>
-          <StaggeredEntrance index={0}>
-            <GradientCard>
-              <View style={styles.heroBalanceRow}>
-                <AppText style={styles.heroBalanceLabel}>الرصيد الكلي</AppText>
-                <AnimatedNumber
-                  value={data.totals.balance}
-                  suffix=" ج"
-                  suffixColor={theme.colors.onPrimary}
-                  size={theme.typography.number}
-                  style={styles.heroAmount}
-                />
-              </View>
-              <View style={styles.heroCollected}>
-                <AppText style={styles.heroCollectedLabel}>إجمالي التحصيل</AppText>
-                <MoneyText
-                  amount={data.totals.totalCollected}
-                  size={theme.typography.body}
-                  currencyColor={theme.colors.heroMuted}
-                  style={styles.heroCollectedAmount}
-                />
-              </View>
-              {data.totals.totalAdjustments !== 0 ? (
-                <Pressable onPress={() => navigate(routes.adjustments)} style={styles.heroAdjustment}>
-                  <AppText style={styles.heroAdjustmentText}>
-                    منها تعديل الرصيد: {data.totals.totalAdjustments > 0 ? '+' : ''}{data.totals.totalAdjustments.toLocaleString('en-US')} ج
-                  </AppText>
-                </Pressable>
-              ) : null}
-            </GradientCard>
-          </StaggeredEntrance>
           <StaggeredEntrance index={1}>
             <View className="kpi-grid" style={styles.kpiGrid}>
-              <StatCard title="الرصيد الكلي" amount={data.totals.balance} icon="account-balance-wallet" style={styles.statCard} />
-              <StatCard title="تحصيل هذا الشهر" amount={data.totals.monthCollected} icon="payments" style={styles.statCard} />
-              <StatCard title="مصروفات هذا الشهر" amount={data.totals.monthExpenses} icon="receipt-long" style={styles.statCard} />
+              <StatCard title={`إجمالي رصيد ${getMonthLabel(month)}`} amount={data.balanceThroughMonth} icon="account-balance-wallet" style={styles.statCard} />
+              <StatCard title={`تحصيل ${getMonthLabel(month)}`} amount={data.totals.monthCollected} icon="payments" style={styles.statCard} />
+              <StatCard title={`مصروفات ${getMonthLabel(month)}`} amount={data.totals.monthExpenses} icon="receipt-long" style={styles.statCard} />
               <StatCard
                 title="المتبقي للتحصيل"
-                amount={data.rows.reduce((sum, row) => sum + row.summary.remaining, 0)}
+                amount={data.remainingForMonth}
                 icon="hourglass-top"
                 style={styles.statCard}
               />
             </View>
           </StaggeredEntrance>
-          </View>
           <StaggeredEntrance index={2}>
             <Card variant="surface" style={styles.progressCard}>
               <View style={styles.progressInfo}>
@@ -601,7 +614,6 @@ const styles = StyleSheet.create({
   },
   container: { flexGrow: 1, padding: theme.spacingScale.screen, gap: theme.spacingScale.sm, paddingBottom: theme.spacingScale.lg, backgroundColor: theme.colors.background, writingDirection: 'rtl' },
   homeSections: { gap: theme.spacingScale.section },
-  heroStatsGroup: { gap: theme.spacingScale.sm },
   homeSection: { gap: theme.spacingScale.sm },
   error: { color: theme.colors.danger, fontSize: theme.typography.body, fontFamily: theme.typography.bold, textAlign: 'auto' },
   errorBlock: { gap: theme.spacingScale.xs },

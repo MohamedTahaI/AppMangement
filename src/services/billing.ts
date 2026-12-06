@@ -651,6 +651,28 @@ export async function getDashboardTotals(month: string): Promise<DashboardTotals
   };
 }
 
+/**
+ * Same components as getDashboardTotals' all-time balance (payments + active
+ * adjustments, minus expenses), but restricted to records dated on or before
+ * the end of `month` instead of all-time or exactly-that-month.
+ */
+export async function getBalanceThroughMonth(month: string): Promise<number> {
+  assertMonth(month);
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ collected: number; expenses: number }>(
+    `SELECT
+      (SELECT COALESCE(SUM(amount), 0) FROM payments
+       WHERE deleted = 0 AND substr(paid_date, 1, 7) <= ?)
+        + (SELECT COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
+           FROM adjustments WHERE status = 'active' AND month <= ?) AS collected,
+      (SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE deleted = 0 AND month <= ?) AS expenses`,
+    month,
+    month,
+    month,
+  );
+  return (row?.collected ?? 0) - (row?.expenses ?? 0);
+}
+
 export async function getUnpaidForMonth(month: string): Promise<UnpaidCharge[]> {
   assertMonth(month);
   await ensureMonthlyCharges(month);

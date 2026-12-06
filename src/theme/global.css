@@ -1,0 +1,306 @@
+@font-face {
+  font-family: 'Cairo';
+  src: url('/fonts/Cairo_400Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Cairo';
+  src: url('/fonts/Cairo_600SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Cairo';
+  src: url('/fonts/Cairo_700Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Cairo';
+  src: url('/fonts/Cairo_800ExtraBold.ttf') format('truetype');
+  font-weight: 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'MaterialIcons';
+  src: url('/fonts/MaterialIcons.ttf') format('truetype');
+  font-display: block;
+}
+
+:root {
+  color-scheme: light;
+}
+
+* {
+  -webkit-font-smoothing: antialiased;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  overflow-x: hidden;
+  overflow-y: hidden;
+  min-width: 0;
+}
+
+html {
+  direction: rtl;
+}
+
+body {
+  font-family: 'Cairo', 'Segoe UI', sans-serif;
+  background-color: #f4f7fa;
+  color: #0f172a;
+}
+
+button {
+  font-family: inherit;
+}
+
+input,
+textarea {
+  font-family: inherit;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+}
+
+/* Shared Button (BigButton): darker on hover, visible teal ring on keyboard focus */
+.rn-button:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+.rn-button:focus-visible {
+  outline: 2px solid #0F766E;
+  outline-offset: 2px;
+}
+
+/* FormField's bordered wrapper shows the focus state instead of the native input outline */
+.form-field-shell {
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.form-field-shell:focus-within {
+  border-color: #0f7a6f !important;
+  box-shadow: 0 0 0 2px rgba(15, 122, 111, 0.25);
+}
+
+/* Any vertically-scrolling container (dialog body, main content area, sidebar):
+   scrollbar forced to the right edge regardless of RTL content, via the
+   classic trick of flipping to ltr on the scroll box and back to rtl on its
+   inner wrapper. */
+.rtl-scroll,
+.dialog-scroll {
+  direction: ltr;
+}
+.rtl-scroll > .rtl-scroll-inner,
+.dialog-scroll > .dialog-scroll-inner {
+  direction: rtl;
+}
+
+/* KPI / stat card grid: 4 columns above 1280px, 2 from 800-1279px, 1 below 800px */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 1279px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 799px) {
+  .kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* TopBar action buttons: icon+label above 1280px, icon-only 1100-1279px,
+   collapsed into a single menu button below 1100px (see TopBar.tsx) */
+.topbar-action-label {
+  display: inline;
+}
+@media (max-width: 1279px) {
+  .topbar-action-label {
+    display: none;
+  }
+}
+/* Views (rn/components.tsx) always set `display: flex` inline, which beats
+   a plain CSS class rule regardless of media query - !important is required
+   here so these breakpoints can actually hide/show a <View>. */
+.topbar-actions-full {
+  display: flex !important;
+}
+.topbar-actions-menu {
+  display: none !important;
+}
+@media (max-width: 1099px) {
+  .topbar-actions-full {
+    display: none !important;
+  }
+  .topbar-actions-menu {
+    display: flex !important;
+  }
+}
+.topbar-sync-inline {
+  display: flex !important;
+}
+.topbar-sync-sidebar {
+  display: none !important;
+  flex-shrink: 0;
+  padding: 12px;
+  border-top: 1px solid #d9e2ec;
+}
+@media (max-width: 1099px) {
+  .topbar-sync-inline {
+    display: none !important;
+  }
+  .topbar-sync-sidebar {
+    display: flex !important;
+  }
+}
+
+/* كشف الشهر content padding: 24px, widening to 32px above 1280px (see
+   Screen.tsx's contentClassName / MonthStatement.tsx) */
+.month-statement-content {
+  padding: 24px;
+}
+@media (min-width: 1280px) {
+  .month-statement-content {
+    padding: 32px;
+  }
+}
+
+/* Month-picker grid (Payment.tsx): 4 columns at/above 1100px, 3 below */
+.month-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (min-width: 1100px) {
+  .month-picker-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Responsive shell breakpoints (see AppShell.tsx / Sidebar.tsx) */
+.app-sidebar {
+  width: 260px;
+}
+@media (max-width: 1199px) {
+  .app-sidebar {
+    width: 220px;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Switch (replaces react-native's <Switch>). Track is 44x24 with a 2px inset
+   on every side for the 20px knob. The knob is anchored 2px from the LEFT
+   (so the ON state, which applies no transform, lands it fully inside the
+   track on the left) and slides right by exactly (track - knob - 2*inset)
+   = 44 - 20 - 4 = 20px for OFF, landing it 2px from the right edge - never
+   past either edge, regardless of document direction (transforms are
+   physical, not direction-relative). */
+.rn-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  flex-shrink: 0;
+}
+.rn-switch:focus-visible {
+  outline: 2px solid #0F766E;
+  outline-offset: 2px;
+}
+.rn-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.3);
+  transition: transform 0.15s ease;
+  display: block;
+}
+
+/* ActivityIndicator spinner */
+.rn-spinner {
+  display: inline-block;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  animation: rn-spin 0.8s linear infinite;
+}
+@keyframes rn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Simple fade/slide-in utilities used by ported animated components */
+@keyframes rn-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes rn-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Looping float used by EmptyState's illustration */
+@keyframes rn-float-y {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-4px);
+  }
+}
+
+/* Looping sideways sweep used by Skeleton's shimmer */
+@keyframes rn-shimmer {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* DataTable row hover + focus ring for keyboard navigation */
+.data-table-row:hover {
+  background-color: #F4F7FA;
+}
+:focus-visible {
+  outline: 2px solid #0F766E;
+  outline-offset: 2px;
+}

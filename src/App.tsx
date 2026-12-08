@@ -8,6 +8,9 @@ import { AppShell } from '@/components/shell/AppShell';
 import { ErrorBoundary } from '@/components/shell/ErrorBoundary';
 import { initializeDatabase } from '@/db/schema';
 import { applyOwnerFactoryReset } from '@/db/ownerFactoryReset';
+import { applyStagingSeed } from '@/db/stagingSeed';
+import { applyStagingSeedPhase2 } from '@/db/stagingSeedPhase2';
+import { applyStagingSeedPhase2Fix } from '@/db/stagingSeedPhase2Fix';
 import { isAppPinEnabled, verifyAppPin } from '@/services/appPin';
 import { ensureMonthlyCharges } from '@/services/billing';
 import { arabicErrorMessage } from '@/services/errors';
@@ -64,6 +67,19 @@ export function App() {
         // One-time, owner-requested wipe back to a blank project. Safe to
         // leave in: it no-ops once already applied (see ownerFactoryReset.ts).
         await applyOwnerFactoryReset();
+        // One-time staging seed (20 apartments + 10 months of the paper
+        // ledger's month-level figures). Safe to leave in: it no-ops once
+        // already applied (see stagingSeed.ts).
+        await applyStagingSeed();
+        // One-time continuation of the above: per-apartment payment detail
+        // for months 2-9. Safe to leave in: it no-ops once already applied
+        // (see stagingSeedPhase2.ts) and never re-runs applyStagingSeed's
+        // month-level figures.
+        await applyStagingSeedPhase2();
+        // One-time correction of phase 2's "bare apartment" misreading for
+        // months 2,3,5,6,7,8,9 (see stagingSeedPhase2Fix.ts). Month 4 is
+        // deliberately excluded pending one more clarification.
+        await applyStagingSeedPhase2Fix();
         await ensureMonthlyCharges();
         if (!active) return;
         setPinLocked(await isAppPinEnabled());

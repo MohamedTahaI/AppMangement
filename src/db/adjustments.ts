@@ -1,6 +1,22 @@
 import { getDatabase, markDirty } from './schema';
 
-export type AdjustmentType = 'increase' | 'decrease';
+// collection_total / closing_reference / unknown_deduction: stored, authoritative
+// monthly figures for the staging seed, reusing this table instead of a
+// separate one. They bypass the increase/decrease balance-overdraft guards
+// below entirely (those only ever trigger for type 'increase'/'decrease').
+export type AdjustmentType =
+  | 'increase'
+  | 'decrease'
+  | 'collection_total'
+  | 'closing_reference'
+  | 'unknown_deduction';
+const ADJUSTMENT_TYPES: readonly AdjustmentType[] = [
+  'increase',
+  'decrease',
+  'collection_total',
+  'closing_reference',
+  'unknown_deduction',
+];
 export type AdjustmentStatus = 'active' | 'cancelled';
 
 export interface Adjustment {
@@ -51,7 +67,7 @@ export async function addAdjustment(values: NewAdjustment): Promise<number> {
   const reason = values.reason.trim();
   validateDate(values.adjustmentDate);
   validateMonth(values.month);
-  if (values.type !== 'increase' && values.type !== 'decrease') {
+  if (!ADJUSTMENT_TYPES.includes(values.type)) {
     throw new Error('نوع تعديل الرصيد غير صحيح.');
   }
   if (!Number.isFinite(values.amount) || values.amount <= 0) {
@@ -66,7 +82,7 @@ export async function addAdjustment(values: NewAdjustment): Promise<number> {
       const totals = await db.getFirstAsync<{ collected: number }>(
         `SELECT
           (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE deleted = 0)
-          + COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
+          + COALESCE(SUM(CASE WHEN type = 'increase' THEN amount WHEN type = 'decrease' THEN -amount ELSE 0 END), 0)
           AS collected
          FROM adjustments WHERE status = 'active'`,
       );
@@ -106,7 +122,7 @@ export async function cancelAdjustment(id: number, cancelReason: string): Promis
       const totals = await db.getFirstAsync<{ collected: number }>(
         `SELECT
           (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE deleted = 0)
-          + COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
+          + COALESCE(SUM(CASE WHEN type = 'increase' THEN amount WHEN type = 'decrease' THEN -amount ELSE 0 END), 0)
           AS collected
          FROM adjustments WHERE status = 'active'`,
       );

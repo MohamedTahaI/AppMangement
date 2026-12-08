@@ -4,7 +4,9 @@ import { openDatabaseAsync, type SQLiteDatabase } from './sqlClient';
 // reached user_version 4 during the reverted historical-ledger feature, and
 // the version check below rejects a database newer than SCHEMA_VERSION -
 // bumping this back down would make that database unreadable.
-const SCHEMA_VERSION = 4;
+// 5: payments.amount_not_written ("not written" payments, no amount).
+// 6: adjustments.type widened to collection_total/closing_reference/unknown_deduction.
+const SCHEMA_VERSION = 6;
 
 const INITIAL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS apartments (
@@ -50,11 +52,16 @@ const INITIAL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS payments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     charge_id INTEGER NOT NULL REFERENCES charges(id),
-    amount REAL NOT NULL CHECK (amount > 0),
+    amount REAL,
+    amount_not_written INTEGER NOT NULL DEFAULT 0 CHECK (amount_not_written IN (0, 1)),
     paid_date TEXT NOT NULL,
     note TEXT NOT NULL DEFAULT '',
     deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (
+      (amount_not_written = 0 AND amount > 0)
+      OR (amount_not_written = 1 AND amount IS NULL)
+    )
   );
 
   CREATE TABLE IF NOT EXISTS expense_categories (
@@ -77,7 +84,7 @@ const INITIAL_SCHEMA = `
 
   CREATE TABLE IF NOT EXISTS adjustments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK (type IN ('increase', 'decrease')),
+    type TEXT NOT NULL CHECK (type IN ('increase', 'decrease', 'collection_total', 'closing_reference', 'unknown_deduction')),
     amount REAL NOT NULL CHECK (amount > 0),
     reason TEXT NOT NULL CHECK (length(trim(reason)) >= 3),
     adjustment_date TEXT NOT NULL,
@@ -136,6 +143,105 @@ async function ensureSpecialCollectionsPeriodColumn(db: SQLiteDatabase): Promise
   await markDirty(db);
 }
 
+/**
+ * Adds payments.amount_not_written and makes payments.amount nullable, so a
+ * "not written" payment (apartment mentioned with no amount known) can be
+ * stored as amount = NULL / amount_not_written = 1 instead of inventing a
+ * number. SQLite can't ALTER a column's NOT NULL or a table's CHECK in
+ * place, so this recreates the table (same recipe as
+ * ensureAdjustmentsTypeExpanded below). Self-healing like
+ * ensureSpecialCollectionsPeriodColumn: checked by physical column
+ * presence, not by version, so it runs once and is a no-op after.
+ */
+async function ensurePaymentsNotWrittenSupport(db: SQLiteDatabase): Promise<void> {
+  const table = await db.getFirstAsync<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'payments'",
+  );
+  if (!table) return; // not created yet - INITIAL_SCHEMA below creates it with the column already present
+  const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(payments)');
+  if (columns.some((column) => column.name === 'amount_not_written')) return;
+
+  await db.execAsync('PRAGMA foreign_keys = OFF');
+  await db.withTransactionAsync(async () => {
+    await db.execAsync(`
+      CREATE TABLE payments_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        charge_id INTEGER NOT NULL REFERENCES charges(id),
+        amount REAL,
+        amount_not_written INTEGER NOT NULL DEFAULT 0 CHECK (amount_not_written IN (0, 1)),
+        paid_date TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+          (amount_not_written = 0 AND amount > 0)
+          OR (amount_not_written = 1 AND amount IS NULL)
+        )
+      );
+    `);
+    await db.execAsync(`
+      INSERT INTO payments_new (id, charge_id, amount, amount_not_written, paid_date, note, deleted, created_at)
+      SELECT id, charge_id, amount, 0, paid_date, note, deleted, created_at FROM payments;
+    `);
+    await db.execAsync('DROP TABLE payments');
+    await db.execAsync('ALTER TABLE payments_new RENAME TO payments');
+    const violations = await db.getAllAsync('PRAGMA foreign_key_check');
+    if (violations.length > 0) {
+      throw new Error('payments migration produced foreign key violations.');
+    }
+    const verRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    const nextVersion = Math.max(verRow?.user_version ?? 0, 5);
+    await db.execAsync(`PRAGMA user_version = ${nextVersion}`);
+    await markDirty(db);
+  });
+  await db.execAsync('PRAGMA foreign_keys = ON');
+}
+
+/**
+ * Widens adjustments.type's CHECK to also allow collection_total,
+ * closing_reference and unknown_deduction (stored, authoritative monthly
+ * figures, kept in the same data layer the Adjustments form already writes
+ * to, instead of a separate table). SQLite can't ALTER a CHECK in place,
+ * so this recreates the table. Checked by reading the live CHECK text back
+ * from sqlite_master, not by version, so it runs once and is a no-op after.
+ */
+async function ensureAdjustmentsTypeExpanded(db: SQLiteDatabase): Promise<void> {
+  const table = await db.getFirstAsync<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'adjustments'",
+  );
+  if (!table) return; // not created yet - INITIAL_SCHEMA below creates it with the widened CHECK already present
+  if (table.sql.includes('collection_total')) return;
+
+  await db.execAsync('PRAGMA foreign_keys = OFF');
+  await db.withTransactionAsync(async () => {
+    await db.execAsync(`
+      CREATE TABLE adjustments_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL CHECK (type IN ('increase', 'decrease', 'collection_total', 'closing_reference', 'unknown_deduction')),
+        amount REAL NOT NULL CHECK (amount > 0),
+        reason TEXT NOT NULL CHECK (length(trim(reason)) >= 3),
+        adjustment_date TEXT NOT NULL,
+        month TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
+        cancel_reason TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await db.execAsync('INSERT INTO adjustments_new SELECT * FROM adjustments');
+    await db.execAsync('DROP TABLE adjustments');
+    await db.execAsync('ALTER TABLE adjustments_new RENAME TO adjustments');
+    const violations = await db.getAllAsync('PRAGMA foreign_key_check');
+    if (violations.length > 0) {
+      throw new Error('adjustments migration produced foreign key violations.');
+    }
+    const verRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    const nextVersion = Math.max(verRow?.user_version ?? 0, 6);
+    await db.execAsync(`PRAGMA user_version = ${nextVersion}`);
+    await markDirty(db);
+  });
+  await db.execAsync('PRAGMA foreign_keys = ON');
+}
+
 async function migrate(db: SQLiteDatabase): Promise<void> {
   await db.execAsync('PRAGMA foreign_keys = ON');
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
@@ -145,6 +251,8 @@ async function migrate(db: SQLiteDatabase): Promise<void> {
     throw new Error(`Database version ${version} is newer than supported version ${SCHEMA_VERSION}.`);
   }
   await ensureSpecialCollectionsPeriodColumn(db);
+  await ensurePaymentsNotWrittenSupport(db);
+  await ensureAdjustmentsTypeExpanded(db);
   if (version === SCHEMA_VERSION) return;
 
   await db.withTransactionAsync(async () => {

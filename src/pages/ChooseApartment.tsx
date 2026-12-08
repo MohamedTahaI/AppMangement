@@ -52,17 +52,20 @@ export default function ChooseApartmentScreen() {
       {loading ? null : visible.length === 0 ? (
         <EmptyState message="لا توجد شقق تطابق البحث." />
       ) : (
-        visible.map((item) => (
-          <Pressable
-            key={item.id}
-            accessibilityRole="button"
-            onPress={() => navigate(`${routes.payment}?apartmentId=${item.id}`)}>
-            <Card style={styles.row}>
-              <AppText style={styles.number}>شقة {item.number}</AppText>
-              <AppText style={styles.owner}>{item.owner_name || 'اسم المالك غير مسجل'}</AppText>
-            </Card>
-          </Pressable>
-        ))
+        <View style={styles.grid}>
+          {visible.map((item) => (
+            <Pressable
+              key={item.id}
+              accessibilityRole="button"
+              style={styles.cell}
+              onPress={() => navigate(`${routes.payment}?apartmentId=${item.id}`)}>
+              <Card style={styles.row}>
+                <AppText style={styles.number}>شقة {item.number}</AppText>
+                <AppText style={styles.owner}>{item.owner_name || 'اسم المالك غير مسجل'}</AppText>
+              </Card>
+            </Pressable>
+          ))}
+        </View>
       )}
     </Screen>
   );
@@ -71,6 +74,8 @@ export default function ChooseApartmentScreen() {
 const styles = StyleSheet.create({
   content: { gap: theme.spacingScale.xs },
   header: { gap: theme.spacingScale.xs, marginBottom: theme.spacingScale.xs },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacingScale.xs },
+  cell: { flexGrow: 1, flexBasis: '22%', minWidth: 140 },
   row: { minHeight: theme.sizes.rowLarge, justifyContent: 'center' },
   number: { color: theme.colors.text, fontSize: theme.typography.section, fontFamily: theme.typography.bold, textAlign: 'auto' },
   owner: { color: theme.colors.secondaryText, fontSize: theme.typography.body, fontFamily: theme.typography.fontFamily, textAlign: 'auto' },

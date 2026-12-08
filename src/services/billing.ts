@@ -20,6 +20,7 @@ export interface PaymentAllocation {
   chargeId: number;
   month: string;
   amount: number;
+  amountNotWritten?: boolean;
 }
 
 export interface UnpaidCharge extends ChargeSummary {
@@ -358,13 +359,42 @@ export async function getApartmentYearPreviews(
   return previews;
 }
 
+/**
+ * Records a payment for one apartment. With notWritten = true, records a
+ * single "not written" mention instead (the apartment is known to have
+ * paid something that month, but the amount was never written down on
+ * paper): amount is omitted entirely (stored NULL, amount_not_written = 1)
+ * rather than invented, and never competes with real payments for a
+ * month's remaining due. `amount` is ignored in that case.
+ */
 export async function recordPayment(
   apartmentId: number,
   months: string[],
   amount: number,
   paidDate = new Date().toISOString().slice(0, 10),
   note = '',
+  notWritten = false,
 ): Promise<PaymentAllocation[]> {
+  if (notWritten) {
+    const orderedMonths = [...new Set(months)].sort();
+    if (orderedMonths.length !== 1) {
+      throw new Error('اختر شهراً واحداً فقط لإدخال "غير مسجل".');
+    }
+    orderedMonths.forEach(assertMonth);
+    const month = orderedMonths[0];
+    const db = await getDatabase();
+    const { chargeId } = await ensureChargeWithDb(db, apartmentId, month);
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        'INSERT INTO payments (charge_id, amount, amount_not_written, paid_date, note) VALUES (?, NULL, 1, ?, ?)',
+        chargeId,
+        paidDate,
+        note,
+      );
+      await markDirty(db);
+    });
+    return [{ chargeId, month, amount: 0, amountNotWritten: true }];
+  }
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Payment amount must be greater than zero.');
   }
@@ -499,7 +529,28 @@ export async function recordSplitPayment(
   amount: number,
   paidDate = new Date().toISOString().slice(0, 10),
   note = '',
+  notWritten = false,
 ): Promise<PaymentAllocation[]> {
+  if (notWritten) {
+    const orderedMonths = [...new Set(months)].sort();
+    if (orderedMonths.length !== 1) {
+      throw new Error('اختر شهراً واحداً فقط لإدخال "غير مسجل".');
+    }
+    orderedMonths.forEach(assertMonth);
+    const month = orderedMonths[0];
+    const db = await getDatabase();
+    const { chargeId } = await ensureChargeWithDb(db, apartmentId, month);
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        'INSERT INTO payments (charge_id, amount, amount_not_written, paid_date, note) VALUES (?, NULL, 1, ?, ?)',
+        chargeId,
+        paidDate,
+        note,
+      );
+      await markDirty(db);
+    });
+    return [{ chargeId, month, amount: 0, amountNotWritten: true }];
+  }
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Payment amount must be greater than zero.');
   }
@@ -619,69 +670,119 @@ export async function createSpecialCollection(values: {
   return collectionId;
 }
 
+/**
+ * Monthly collection, per month: the active collection_total adjustment for
+ * that month if one exists (the stored, authoritative figure - per-apartment
+ * payments are details only and never change it), else the sum of that
+ * month's recorded payments (today's live behaviour, unchanged, so ongoing
+ * months with no collection_total adjustment keep working exactly as before).
+ */
+async function getMonthlyCollectedMap(
+  db: Awaited<ReturnType<typeof getDatabase>>,
+): Promise<Map<string, number>> {
+  const payments = await db.getAllAsync<{ month: string; total: number }>(
+    `SELECT substr(paid_date, 1, 7) AS month, SUM(amount) AS total
+     FROM payments WHERE deleted = 0 GROUP BY substr(paid_date, 1, 7)`,
+  );
+  const totals = await db.getAllAsync<{ month: string; total: number }>(
+    `SELECT month, SUM(amount) AS total FROM adjustments
+     WHERE status = 'active' AND type = 'collection_total' GROUP BY month`,
+  );
+  const map = new Map<string, number>();
+  for (const row of payments) map.set(row.month, row.total);
+  for (const row of totals) map.set(row.month, row.total); // overrides the payment-sum for that month
+  return map;
+}
+
+function sumMapWhere(map: Map<string, number>, predicate: (month: string) => boolean): number {
+  let total = 0;
+  for (const [month, value] of map) if (predicate(month)) total += value;
+  return total;
+}
+
+/**
+ * increase/decrease and, separately, unknown_deduction (its own figure per
+ * the staging-ledger rules - never merged into expenses), scoped either to
+ * 'all' (unbounded, matches the original all-time dashboard figures), an
+ * exact month, or cumulatively 'through' a month. collection_total and
+ * closing_reference are excluded here on purpose: collection_total is
+ * folded into getMonthlyCollectedMap instead, and closing_reference never
+ * affects any balance query at all (it exists purely for paper-vs-computed
+ * comparison).
+ */
+async function getAdjustmentTotals(
+  db: Awaited<ReturnType<typeof getDatabase>>,
+  scope: { mode: 'all' } | { mode: 'exact' | 'through'; month: string },
+): Promise<{ increaseDecrease: number; unknownDeduction: number }> {
+  const monthClause = scope.mode === 'all' ? '' : `AND month ${scope.mode === 'through' ? '<=' : '='} ?`;
+  const params = scope.mode === 'all' ? [] : [scope.month, scope.month];
+  const row = await db.getFirstAsync<{ increase_decrease: number; unknown_deduction: number }>(
+    `SELECT
+      COALESCE((SELECT SUM(CASE WHEN type = 'increase' THEN amount WHEN type = 'decrease' THEN -amount ELSE 0 END)
+                FROM adjustments WHERE status = 'active' ${monthClause}), 0) AS increase_decrease,
+      COALESCE((SELECT SUM(amount) FROM adjustments
+                WHERE status = 'active' AND type = 'unknown_deduction' ${monthClause}), 0) AS unknown_deduction`,
+    ...params,
+  );
+  return {
+    increaseDecrease: row?.increase_decrease ?? 0,
+    unknownDeduction: row?.unknown_deduction ?? 0,
+  };
+}
+
 export async function getDashboardTotals(month: string): Promise<DashboardTotals> {
   assertMonth(month);
   const db = await getDatabase();
-  const totals = await db.getFirstAsync<{
-    total_collected: number;
-    total_adjustments: number;
-    month_collected: number;
-    month_adjustments: number;
-    month_expenses: number;
-    total_expenses: number;
-  }>(
-    `SELECT
-      (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE deleted = 0)
-        + (SELECT COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
-           FROM adjustments WHERE status = 'active') AS total_collected,
-      (SELECT COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
-       FROM adjustments WHERE status = 'active') AS total_adjustments,
-      (SELECT COALESCE(SUM(amount), 0) FROM payments
-       WHERE deleted = 0 AND substr(paid_date, 1, 7) = ?)
-        + (SELECT COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
-           FROM adjustments WHERE status = 'active' AND month = ?) AS month_collected,
-      (SELECT COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
-       FROM adjustments WHERE status = 'active' AND month = ?) AS month_adjustments,
-      (SELECT COALESCE(SUM(amount), 0) FROM expenses
-       WHERE deleted = 0 AND month = ?) AS month_expenses,
-      (SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE deleted = 0) AS total_expenses`,
-    month,
-    month,
-    month,
+  const collectedMap = await getMonthlyCollectedMap(db);
+  const totalFromMonths = sumMapWhere(collectedMap, () => true);
+  const monthFromMap = collectedMap.get(month) ?? 0;
+
+  const totalAdj = await getAdjustmentTotals(db, { mode: 'all' });
+  const monthAdj = await getAdjustmentTotals(db, { mode: 'exact', month });
+  const totalExpenses = await db.getFirstAsync<{ total: number }>(
+    'SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE deleted = 0',
+  );
+  const monthExpenses = await db.getFirstAsync<{ total: number }>(
+    'SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE deleted = 0 AND month = ?',
     month,
   );
-  const totalCollected = totals?.total_collected ?? 0;
-  const totalExpenses = totals?.total_expenses ?? 0;
+
+  const totalCollected = totalFromMonths + totalAdj.increaseDecrease;
+  const monthCollected = monthFromMap + monthAdj.increaseDecrease;
+  const totalExpensesValue = totalExpenses?.total ?? 0;
+
   return {
     totalCollected,
-    totalAdjustments: totals?.total_adjustments ?? 0,
-    monthCollected: totals?.month_collected ?? 0,
-    monthAdjustments: totals?.month_adjustments ?? 0,
-    monthExpenses: totals?.month_expenses ?? 0,
-    balance: totalCollected - totalExpenses,
+    totalAdjustments: totalAdj.increaseDecrease,
+    monthCollected,
+    monthAdjustments: monthAdj.increaseDecrease,
+    monthExpenses: monthExpenses?.total ?? 0,
+    balance: totalCollected - totalExpensesValue - totalAdj.unknownDeduction,
   };
 }
 
 /**
- * Same components as getDashboardTotals' all-time balance (payments + active
- * adjustments, minus expenses), but restricted to records dated on or before
- * the end of `month` instead of all-time or exactly-that-month.
+ * Cumulative closing through `month`: collection (collection_total override
+ * or summed payments, month by month) + increase - decrease - unknown
+ * deduction - expenses, all through that month. "opening" for the next
+ * month is exactly this value - there is no separately stored opening.
  */
 export async function getBalanceThroughMonth(month: string): Promise<number> {
   assertMonth(month);
   const db = await getDatabase();
-  const row = await db.getFirstAsync<{ collected: number; expenses: number }>(
-    `SELECT
-      (SELECT COALESCE(SUM(amount), 0) FROM payments
-       WHERE deleted = 0 AND substr(paid_date, 1, 7) <= ?)
-        + (SELECT COALESCE(SUM(CASE WHEN type = 'increase' THEN amount ELSE -amount END), 0)
-           FROM adjustments WHERE status = 'active' AND month <= ?) AS collected,
-      (SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE deleted = 0 AND month <= ?) AS expenses`,
-    month,
-    month,
+  const collectedMap = await getMonthlyCollectedMap(db);
+  const collectedThroughMonth = sumMapWhere(collectedMap, (m) => m <= month);
+  const adj = await getAdjustmentTotals(db, { mode: 'through', month });
+  const expenses = await db.getFirstAsync<{ total: number }>(
+    'SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE deleted = 0 AND month <= ?',
     month,
   );
-  return (row?.collected ?? 0) - (row?.expenses ?? 0);
+  return (
+    collectedThroughMonth
+    + adj.increaseDecrease
+    - adj.unknownDeduction
+    - (expenses?.total ?? 0)
+  );
 }
 
 export async function getUnpaidForMonth(month: string): Promise<UnpaidCharge[]> {

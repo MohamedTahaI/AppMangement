@@ -1,8 +1,68 @@
-# مدير العمارة (App Management)
+<p align="center">
+  <img src="mobile/assets/images/building-icon.png" width="120" alt="أيقونة مدير العمارة">
+</p>
 
-One project, two apps for managing the same building's finances:
+<h1 align="center">مدير العمارة</h1>
 
-- [`mobile/`](mobile/) — the Expo/React Native mobile app.
-- [`desktop/`](desktop/) — the Electron desktop app (Windows installer via `electron-builder`).
+<p align="center">تطبيق لإدارة فلوس العمارة: مين دفع، ومين عليه، والفلوس اتصرفت في إيه.</p>
 
-Each folder has its own `README`/setup instructions, dependencies, and build process. See the folder you need.
+<div dir="rtl">
+
+## 💡 ليه عملت المشروع؟
+
+المشروع بدأ من مشكلة في عمارتنا. ناس كتير كانت خايفة تشيل مسؤولية الحسابات وتجميع فلوس العمارة، ومحدش فاضي للمهمة دي.
+
+فعملت التطبيق ده عشان تجميع الفلوس وحسابها يبقى سهل، والكل يدفع، وكل واحد يقدر يشوف ويراقب كل حاجة من موبايله. كده اللي ماسك الحسابات مش شايل الحمل لوحده، ومفيش حاجة مستخبية.
+
+## ✨ المميزات
+
+- **الاشتراك الشهري:** تسجيل الدفعات الكاملة والجزئية لكل شقة.
+- **المتأخرين:** معرفة الشقق اللي عليها فلوس وقد إيه.
+- **المصروفات:** الحارس والكهرباء والمياه والصيانة وأي أنواع تضيفها.
+- **التحصيلات الخاصة:** لأي مبلغ استثنائي، زي تصليح كبير.
+- **كشوف الحساب:** لكل شقة ولكل شهر، مع رصيد العمارة.
+- **التقارير:** تصدير PDF و Excel.
+- **الأمان:** رمز دخول اختياري ونسخ احتياطي واستعادة.
+
+## 👀 إزاي السكان بيتابعوا؟
+
+المسؤول بيسجل في التطبيق، والتطبيق بيزامن البيانات مع **Google Sheet**. السكان بيفتحوا الجدول من موبايلاتهم **للمشاهدة فقط**، ويشوفوا الدفعات والمتأخرين والمصروفات والرصيد.
+
+البيانات متخزنة على جهاز المسؤول، والتطبيق شغال من غير إنترنت. الإنترنت مطلوب للمزامنة بس.
+
+خطوات ربط الجدول: [`mobile/docs/apps-script/SETUP.md`](mobile/docs/apps-script/SETUP.md)
+
+## 🛠️ النسخ والتقنيات
+
+| النسخة | المجلد | التقنيات |
+| --- | --- | --- |
+| موبايل | [`mobile/`](mobile/) | React Native, Expo, TypeScript, SQLite |
+| ويندوز | [`desktop/`](desktop/) | Electron, React, TypeScript, sql.js |
+
+## 🚀 التشغيل
+
+</div>
+
+```bash
+git clone https://github.com/MohamedTahaI/AppMangement.git
+cd AppMangement
+
+# الموبايل
+cd mobile
+npm install
+npx expo start
+
+# ويندوز (من مجلد المشروع الرئيسي)
+cd desktop
+npm install
+npm run start
+```
+
+<div dir="rtl">
+
+**لعمل نسخة للتثبيت:**
+
+- **أندرويد (APK):** من مجلد `mobile` شغّل `npx eas-cli build -p android --profile preview` (محتاج حساب Expo).
+- **ويندوز (exe):** من مجلد `desktop` شغّل `npm run build`.
+
+</div>
